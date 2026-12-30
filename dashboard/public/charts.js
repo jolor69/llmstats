@@ -115,9 +115,9 @@ function columnPath(x, y, w, bottom, rounded) {
 /**
  * Shared time axis chart.
  * kind "columns": stacked columns. kind "lines": one or more lines (`area` washes a single one).
- * series: [{ id, name, color, values: (number|null)[] }]; note(i) adds a tooltip footer for a day.
+ * series: [{ id, name, color, dash?, values: (number|null)[] }]; note(i) adds a tooltip footer for a day.
  */
-export function timeChart({ kind, dates, series, fmt, money = true, area = false, height = 210, label, note, total }) {
+export function timeChart({ kind, dates, series, fmt, money = true, area = false, height = 210, label, note, total, hideNull = false }) {
   const host = h("div", { class: "chart", style: `height:${height}px` });
   let active = -1;
 
@@ -188,7 +188,7 @@ export function timeChart({ kind, dates, series, fmt, money = true, area = false
         for (const run of runs) {
           const d = run.map((i, j) => `${j ? "L" : "M"}${x(i).toFixed(1)},${y(q.values[i]).toFixed(1)}`).join("");
           if (area) svg.append(s("path", { d: `${d}V${bottom}H${x(run[0])}Z`, fill: q.color, class: "wash" }));
-          svg.append(s("path", { d, stroke: q.color, class: "line", pathLength: 1, "data-k": q.id }));
+          svg.append(s("path", { d, stroke: q.color, class: q.dash ? "line dash" : "line", pathLength: q.dash ? null : 1, "data-k": q.id }));
         }
         const last = q.values.findLastIndex((v) => v != null);
         if (last >= 0) svg.append(s("circle", { cx: x(last), cy: y(q.values[last]), r: 4, fill: q.color, class: "dot" }));
@@ -215,6 +215,7 @@ export function timeChart({ kind, dates, series, fmt, money = true, area = false
       }
       cursor.setAttribute("visibility", "visible");
       let rows = series.map((q) => ({ color: q.color, label: q.name, value: q.values[i] == null ? "No data" : fmt(q.values[i]), v: q.values[i] }));
+      if (hideNull) rows = rows.filter((r, j) => r.v != null && !(series[j].dash && series.some((q) => !q.dash && q.values[i] != null)));
       if (kind === "columns" && series.length > 1) rows = rows.filter((r) => r.v > 0).reverse();
       if (total && rows.length !== 1) rows.push({ label: "Total", value: fmt(sums[i]) });
       showTip(cx, cy, longDate(dates[i]), rows, note?.(i));

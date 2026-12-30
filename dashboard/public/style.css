@@ -103,8 +103,8 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; align-items: start; }
 .account { display: grid; gap: 14px; min-width: 0; }
 /* Side by side, each card lines up with its twin in the other account. */
-.accounts:not(.single) { grid-template-rows: repeat(9, auto); row-gap: 14px; }
-.accounts:not(.single) .account { grid-row: span 9; grid-template-rows: subgrid; }
+.accounts:not(.single) { grid-template-rows: repeat(10, auto); row-gap: 14px; }
+.accounts:not(.single) .account { grid-row: span 10; grid-template-rows: subgrid; }
 .accounts.single, .accounts.single .account { grid-template-columns: minmax(0, 1fr); }
 .accounts.single .account { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .accounts.single :is(.account-head, .stats.card, .wide) { grid-column: 1 / -1; }
@@ -179,6 +179,18 @@ tbody tr:hover { background: var(--raised); }
 .mini.crit i { background: var(--critical); }
 .keys > .btn { margin-top: 12px; }
 
+.forecast-date { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 8px; }
+.forecast-date b { font-size: 26px; line-height: 1.25; font-weight: 600; }
+.forecast-date span:not(.badge), .forecast-note { font-size: 13px; color: var(--ink-2); }
+.forecast-date .badge { margin: 0; }
+.basis { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--grid); }
+.basis h4 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.basis ul { margin: 0 0 12px; padding-left: 18px; font-size: 14px; max-width: 75ch; }
+.accounts.single .basis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
+.basis li { margin-bottom: 4px; }
+.chosen { background: var(--raised); }
+.chosen th { font-weight: 500; }
+
 .report { display: grid; gap: 14px; min-width: 0; }
 .report > .seg { justify-self: start; overflow-x: auto; }
 .report-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
@@ -218,6 +230,7 @@ footer { color: var(--ink-2); font-size: 13px; padding-block: 0 32px; }
   .line { stroke-dasharray: 1; animation: trace 700ms ease-out; }
   dialog[open] { animation: slide 200ms ease-out; }
 }
+.line.dash { stroke-dasharray: 6 5; animation: none; }
 @keyframes rise { from { transform: scaleY(0); } }
 @keyframes extend { from { transform: scaleX(0); } }
 @keyframes trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
@@ -236,7 +249,9 @@ footer { color: var(--ink-2); font-size: 13px; padding-block: 0 32px; }
   .seg { overflow-x: auto; }
   .search { margin: 0; width: 100%; }
   .hero-value { font-size: 52px; }
+  .accounts.single .basis { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .stats.card, .accounts.single .stats.card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .basis :is(th, td) { white-space: normal; padding-inline: 5px; }
   .donut-wrap { flex-direction: column; align-items: stretch; }
   .donut { align-self: center; }
 }

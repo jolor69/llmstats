@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=2";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=3";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -7,6 +7,11 @@ const main = el("main");
 const STALE_AFTER_MS = 60 * 60 * 1000;
 // Matches the default telegram_config.low_balance_threshold.
 const LOW_BALANCE = 2;
+const RUNS_OUT_SOON_DAYS = 7;
+// The forecast date uses HEADLINE_WINDOW; the others give its range.
+const FORECAST_WINDOWS = [3, 7, 14, 30];
+const HEADLINE_WINDOW = 7;
+const FORECAST_CHART_DAYS = 45;
 const MODEL_SLOTS = 6;
 const MODELS_PER_ACCOUNT = 5;
 const TOP_KEYS = 8;
@@ -180,6 +185,144 @@ function overview() {
   return wrap;
 }
 
+// ---- depletion forecast ----
+
+const DAY = 86400_000;
+const sgDate = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Singapore" });
+const sgMonth = (t) => new Date(t).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "Asia/Singapore" });
+// Beyond this, naming a day would claim more precision than the data has.
+const EXACT_DATE_DAYS = 60;
+const rate = (n) => (n > 0 && n < 0.1 ? `$${n.toFixed(3)}` : usd(n));
+
+/**
+ * When the balance reaches zero if spending carries on as it is. Pace is the average of completed UTC
+ * days, counting only keys that still exist and are enabled: a deleted key can't spend any more.
+ */
+function forecast(acc) {
+  if (!data.daily) return null;
+  const running = [];
+  const stopped = [];
+  for (const k of data.daily.keys) {
+    if (k.account !== acc.name) continue;
+    const app = data.apps.find((a) => a.hash === k.hash && a.account === acc.name);
+    const live = app && !app.disabled && app.fetched_at >= acc.fetched_at;
+    (live ? running : stopped).push({ label: app?.label ?? "Unknown key", spend: k.spend.slice(0, -1) });
+  }
+  const dates = data.daily.dates.slice(0, -1);
+  const account = data.daily.accounts.find((a) => a.name === acc.name)?.spend.slice(0, -1) ?? [];
+  // null where the account itself has no reading for that day.
+  const perDay = dates.map((_, i) => (account[i] == null ? null : sum(running.map((k) => k.spend[i]))));
+  const synced = Date.parse(acc.fetched_at);
+  const balance = Math.max(0, acc.balance);
+
+  const windows = FORECAST_WINDOWS.map((n) => {
+    const known = perDay.slice(-n).filter((v) => v != null);
+    const pace = known.length ? sum(known) / known.length : 0;
+    const days = balance === 0 ? 0 : pace > 0 ? balance / pace : Infinity;
+    return { n, known: known.length, pace, days, date: Number.isFinite(days) ? synced + days * DAY : null };
+  }).filter((w) => w.known === w.n);
+  const main = windows.find((w) => w.n === HEADLINE_WINDOW);
+  if (!main) return null;
+
+  const recent = perDay.slice(-HEADLINE_WINDOW);
+  const recentDates = dates.slice(-HEADLINE_WINDOW);
+  const peak = recent.indexOf(Math.max(...recent));
+  const recentSum = (k) => sum(k.spend.slice(-HEADLINE_WINDOW));
+  const drivers = running.map((k) => ({ label: k.label, value: recentSum(k) })).filter((k) => k.value > 0).sort((a, b) => b.value - a.value);
+  const spread = Math.max(...windows.map((w) => w.days)) / Math.min(...windows.map((w) => w.days));
+  return {
+    ...main, balance, synced, windows, drivers,
+    total: sum(recent), from: recentDates[0], to: recentDates.at(-1),
+    peak: { date: recentDates[peak], value: recent[peak] },
+    stopped: sum(stopped.map(recentSum)),
+    soonest: windows.reduce((a, b) => (b.days < a.days ? b : a)),
+    // The single biggest day behind the earliest date.
+    soonestPeak: (() => {
+      const w = windows.reduce((a, b) => (b.days < a.days ? b : a));
+      const days = perDay.slice(-w.n);
+      const i = days.indexOf(Math.max(...days));
+      return { date: dates.slice(-w.n)[i], value: days[i], share: days[i] / (sum(days) || 1) };
+    })(),
+    latest: windows.reduce((a, b) => (b.days > a.days ? b : a)),
+    reliability: balance === 0 ? "High" : spread <= 1.5 ? "High" : spread <= 3 ? "Medium" : "Low",
+  };
+}
+
+const runOutText = (w) => (w.date == null ? "Not at this pace" : w.days > 365 ? "Over a year away" : w.days > EXACT_DATE_DAYS ? sgMonth(w.date) : sgDate(w.date));
+const daysText = (d) => (!Number.isFinite(d) ? "–" : d < 1 ? "under a day" : plural(Math.floor(d), "day"));
+
+function headlineText(fc) {
+  if (!fc) return "left";
+  if (fc.balance === 0) return "left, already used up";
+  if (fc.date == null) return `left, nothing spent in the last ${HEADLINE_WINDOW} days`;
+  const early = fc.reliability === "Low" && fc.soonest.n !== fc.n ? `, or as early as ${runOutText(fc.soonest)}` : "";
+  return (fc.days > 365 ? "left, over a year at the current pace" : `left, runs out around ${runOutText(fc)}`) + early;
+}
+
+/** Plain-language reasons, in the order they feed the result. */
+function forecastBasis(fc) {
+  const out = [`Balance was ${usd(fc.balance)} at the last sync, ${localTime(fc.synced)} Singapore time.`];
+  if (fc.total > 0) {
+    out.push(`Keys still running spent ${usd(fc.total)} over ${HEADLINE_WINDOW} full days (${shortDate(fc.from)} to ${shortDate(fc.to)}), or ${rate(fc.pace)} a day. ${usd(fc.balance)} ÷ ${rate(fc.pace)} is about ${daysText(fc.days)}.`);
+    const top = fc.drivers.slice(0, 3).map((k) => `${k.label} (${((k.value / fc.total) * 100).toFixed(0)}%)`);
+    out.push(`${fc.drivers.length > 3 ? "Most of that came from" : "That came from"} ${top.join(", ")}.`);
+    const share = fc.peak.value / fc.total;
+    if (share >= 0.4) out.push(`One day, ${shortDate(fc.peak.date)}, was ${(share * 100).toFixed(0)}% of it (${usd(fc.peak.value)}). Without another day like that, the money lasts longer.`);
+  } else out.push(`Keys still running spent nothing from ${shortDate(fc.from)} to ${shortDate(fc.to)}, so there is no pace to project.`);
+  if (fc.stopped > 0) out.push(`Left out: ${usd(fc.stopped)} spent that week by keys since deleted or disabled.`);
+  const why = { High: "All four averages below land close together", Medium: "The averages below differ, so treat the date as approximate", Low: "Spending comes in bursts, so the averages below disagree widely" }[fc.reliability];
+  if (fc.balance > 0) out.push(`Reliability is ${fc.reliability.toLowerCase()}. ${why}.`);
+  if (fc.soonest.n !== fc.n && fc.soonest.date != null) {
+    const p = fc.soonestPeak;
+    out.push(`The earliest date, ${runOutText(fc.soonest)}, uses the last ${fc.soonest.n} days${p.share >= 0.4 ? `, where ${shortDate(p.date)} alone cost ${usd(p.value)}. Another day like that would ${p.value >= fc.balance ? "use up the whole balance" : `take ${((p.value / fc.balance) * 100).toFixed(0)}% of the balance`}` : ""}.`);
+  }
+  out.push("Assumes no top-up and the same keys and workload. A new batch job would bring the date forward.");
+  return out;
+}
+
+function forecastCard(acc, fc, color) {
+  if (!fc) return card(`${acc.name}/forecast`, { title: "Runs out", wide: true, empty: data.daily ? "Needs 7 full days of history to forecast." : "Couldn't load daily history." });
+  const range = fc.balance === 0 ? "" : fc.soonest.date == null ? "No recent spending to project"
+    : `Range: ${runOutText(fc.soonest)} to ${fc.latest.date == null ? "no end in sight" : runOutText(fc.latest).toLowerCase().startsWith("over") ? "over a year away" : runOutText(fc.latest)}`;
+
+  // 14 days of real balance, then the projection.
+  const past = data.daily.dates.slice(-14);
+  const actual = data.daily.accounts.find((a) => a.name === acc.name).balance.slice(-14);
+  const today = Date.parse(`${past.at(-1)}T00:00:00Z`);
+  const ahead = [];
+  for (let i = 1; fc.pace > 0 && fc.balance > 0 && i <= FORECAST_CHART_DAYS; i++) {
+    const end = today + (i + 1) * DAY;
+    const value = Math.max(0, fc.balance - (fc.pace * (end - fc.synced)) / DAY);
+    ahead.push({ date: new Date(today + i * DAY).toISOString().slice(0, 10), value });
+    if (value === 0) break;
+  }
+  const dates = [...past, ...ahead.map((a) => a.date)];
+  const series = [
+    { id: "actual", name: "Balance", color, values: [...actual, ...ahead.map(() => null)] },
+    { id: "forecast", name: "Forecast", color, dash: true, values: [...past.map((_, i) => (i === past.length - 1 && ahead.length ? actual[i] : null)), ...ahead.map((a) => a.value)] },
+  ];
+  const cut = ahead.length === FORECAST_CHART_DAYS && ahead.at(-1).value > 0;
+
+  const windowTable = h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Based on", "Per day", "Lasts", "Runs out"].map((c) => h("th", { scope: "col" }, c)))),
+    h("tbody", {}, fc.windows.map((w) => h("tr", { class: w.n === HEADLINE_WINDOW ? "chosen" : null },
+      h("th", { scope: "row" }, `Last ${w.n} days${w.n === HEADLINE_WINDOW ? " (used)" : ""}`),
+      h("td", {}, rate(w.pace)), h("td", {}, daysText(w.days)), h("td", {}, runOutText(w)))))));
+
+  const box = card(`${acc.name}/forecast`, {
+    title: "Estimated date the balance runs out", sub: `From the last ${HEADLINE_WINDOW} full days, whatever range is selected above`, wide: true,
+    chart: () => h("div", { class: "forecast" },
+      h("div", { class: "forecast-date" },
+        h("b", {}, fc.balance === 0 ? "Already used up" : runOutText(fc)),
+        h("span", {}, range), h("span", { class: "badge" }, `${fc.reliability} reliability`)),
+      timeChart({ kind: "lines", dates, series, fmt: usd, height: 170, hideNull: true, label: `${acc.name} balance and forecast` }),
+      h("p", { class: "forecast-note" }, `Solid is actual, dashed is forecast${cut ? `. Shows the next ${FORECAST_CHART_DAYS} days only` : ""}`)),
+    table: timeTable(dates, series, usd),
+  });
+  box.append(h("div", { class: "basis" }, h("div", {}, h("h4", {}, "Why this date"), h("ul", {}, forecastBasis(fc).map((t) => h("li", {}, t)))), windowTable));
+  return box;
+}
+
 // ---- account panel ----
 
 function accountPanel(acc) {
@@ -192,19 +335,17 @@ function accountPanel(acc) {
 
   const spend = daily && inRange(daily.spend);
   const spent = spend && sum(spend);
-  // Pace from the last 7 completed days whatever the range, so one old spike doesn't skew it.
-  const known = (daily?.spend ?? []).slice(-8, -1).filter((v) => v != null);
-  const pace = known.length ? sum(known) / known.length : 0;
-  const runway = pace > 0 ? Math.floor(Math.max(0, acc.balance) / pace) : null;
+  const fc = forecast(acc);
   const low = acc.balance < LOW_BALANCE;
   const usedPct = acc.total_credits > 0 ? Math.min(100, (acc.total_usage / acc.total_credits) * 100) : 0;
 
   const panel = h("section", { class: "account", style: `--accent:${color}`, "aria-label": acc.name });
   panel.append(h("header", { class: "account-head" },
-    h("div", { class: "account-title" }, h("h2", {}, h("i", {}), acc.name), low && h("span", { class: "badge crit" }, "⚠ Low balance")),
+    h("div", { class: "account-title" }, h("h2", {}, h("i", {}), acc.name), low && h("span", { class: "badge crit" }, "⚠ Low balance"),
+      fc?.days <= RUNS_OUT_SOON_DAYS && h("span", { class: "badge crit" }, "⚠ Runs out soon")),
     h("div", { class: "account-balance" },
       h("b", {}, usd(acc.balance)),
-      h("span", {}, runway == null ? "left, nothing spent in the last 7 days" : `left, about ${plural(runway, "day")} at the last 7 days' pace`)),
+      h("span", {}, headlineText(fc))),
     h("div", { class: "meter", role: "img", "aria-label": `${usedPct.toFixed(0)}% of purchased credits used` }, h("span", { style: `width:${usedPct}%` })),
     h("p", { class: "meter-note" }, `${usd(acc.total_usage)} used of ${usd(acc.total_credits)} bought (${usedPct.toFixed(0)}%)`)));
 
@@ -224,6 +365,8 @@ function accountPanel(acc) {
     stat("Tokens", noActivity ? "n/a" : compact(prompt + completion)),
     stat("Cost per request", requests ? `$${(activityCost / requests).toFixed(activityCost / requests < 0.1 ? 4 : 2)}` : "n/a"),
     stat("Input from cache", prompt ? `${((cached / prompt) * 100).toFixed(0)}%` : "n/a")));
+
+  panel.append(forecastCard(acc, fc, color));
 
   // Line: balance
   const balance = daily && [{ id: "balance", name: "Balance at end of day", color, values: inRange(daily.balance) }];
