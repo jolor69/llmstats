@@ -4,6 +4,8 @@ export interface OpenRouterKeyRow {
   usage: number;
   limit: number | null;
   disabled: boolean;
+  created_at: string | null;
+  last_used_at: string | null;
 }
 
 export interface OpenRouterCredits {
@@ -36,6 +38,8 @@ export async function fetchAllKeys(managementKey: string): Promise<OpenRouterKey
         usage: k.usage ?? 0,
         limit: k.limit ?? null,
         disabled: !!k.disabled,
+        created_at: k.created_at ?? null,
+        last_used_at: k.last_used_at ?? null,
       });
     }
     if (page.length < limit) break;
@@ -54,6 +58,7 @@ export interface OpenRouterActivityItem {
   prompt_tokens: number;
   completion_tokens: number;
   reasoning_tokens: number;
+  cached_tokens?: number;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { fetchActivity } from "../../../shared/openrouter";
+import { fetchActivity, fetchAllKeys } from "../../../shared/openrouter";
 import { parseAccounts } from "../../../shared/accounts";
 
 export interface Env {
@@ -55,6 +55,14 @@ export default {
 
       if (parts.length === 2 && parts[1] === "account") {
         return json(await getAccounts(env.DB));
+      }
+
+      if (parts.length === 2 && parts[1] === "daily") {
+        return json(await getDaily(env.DB, clampDays(url.searchParams.get("days"))));
+      }
+
+      if (parts.length === 2 && parts[1] === "activity") {
+        return json(await getActivity(env.OPENROUTER_ACCOUNTS, clampDays(url.searchParams.get("days"))));
       }
 
       return json({ error: "not found" }, 404);
@@ -234,4 +242,175 @@ async function getAccounts(db: D1Database) {
         );
 
   return { accounts, aggregate };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function clampDays(raw: string | null): number {
+  const n = Math.trunc(Number(raw ?? MAX_ACTIVITY_DAYS));
+  return Number.isFinite(n) ? Math.min(MAX_ACTIVITY_DAYS, Math.max(1, n)) : MAX_ACTIVITY_DAYS;
+}
+
+/** UTC dates for the last `days` completed days plus today, oldest first (same window as getKeyModels). */
+function windowDates(days: number, now = Date.now()): string[] {
+  return Array.from({ length: days + 1 }, (_, i) => new Date(now - (days - i) * DAY_MS).toISOString().slice(0, 10));
+}
+
+/**
+ * Turns cumulative readings at each day boundary into per-day spend. `readings[0]` is the baseline
+ * before the window, `readings[i + 1]` the close of day i. A missing baseline counts as 0 only when
+ * the account was already being polled then (i.e. the key is new); otherwise the day is unknown.
+ */
+function toDailySpend(readings: (number | null)[], polledAt: boolean[]): (number | null)[] {
+  return readings.slice(1).map((close, i) => {
+    const open = readings[i] ?? (polledAt[i] ? 0 : null);
+    if (close == null) return polledAt[i + 1] ? 0 : null;
+    return open == null ? null : Math.max(0, close - open);
+  });
+}
+
+async function getDaily(db: D1Database, days: number) {
+  const dates = windowDates(days);
+  // Exclusive upper bounds: start of the window, then the end of each day in it.
+  const bounds = [
+    `${dates[0]}T00:00:00.000Z`,
+    ...dates.map((d) => new Date(Date.parse(`${d}T00:00:00.000Z`) + DAY_MS).toISOString()),
+  ];
+  const boundsJson = JSON.stringify(bounds);
+
+  // One index seek per (key, boundary). `k` and `a` walk the index from one key/account to the next
+  // rather than using DISTINCT, which would read every retained snapshot.
+  const [keyRes, accountRes] = await db.batch<Record<string, any>>([
+    db
+      .prepare(
+        `WITH RECURSIVE k(id, account_name, key_hash) AS (
+           SELECT * FROM (SELECT id, account_name, key_hash FROM key_snapshots ORDER BY account_name, key_hash LIMIT 1)
+           UNION ALL
+           SELECT s.id, s.account_name, s.key_hash FROM k JOIN key_snapshots s ON s.id = COALESCE(
+             (SELECT n.id FROM key_snapshots n
+              WHERE n.account_name = k.account_name AND n.key_hash > k.key_hash
+              ORDER BY n.key_hash LIMIT 1),
+             (SELECT n.id FROM key_snapshots n
+              WHERE n.account_name > k.account_name
+              ORDER BY n.account_name, n.key_hash LIMIT 1))
+         )
+         SELECT k.account_name, k.key_hash, b.key AS i,
+           (SELECT usage FROM key_snapshots s
+            WHERE s.account_name = k.account_name AND s.key_hash = k.key_hash AND s.fetched_at < b.value
+            ORDER BY s.fetched_at DESC LIMIT 1) AS usage
+         FROM k CROSS JOIN json_each(?) b`
+      )
+      .bind(boundsJson),
+    db
+      .prepare(
+        `WITH RECURSIVE a(name) AS (
+           SELECT MIN(account_name) FROM account_snapshots
+           UNION ALL
+           SELECT (SELECT MIN(account_name) FROM account_snapshots WHERE account_name > a.name) FROM a WHERE a.name IS NOT NULL
+         )
+         SELECT a.name AS account_name, b.key AS i, s.total_usage, s.total_credits, s.balance
+         FROM a CROSS JOIN json_each(?) b
+         LEFT JOIN account_snapshots s ON s.id = (
+           SELECT id FROM account_snapshots x
+           WHERE x.account_name = a.name AND x.fetched_at < b.value
+           ORDER BY x.fetched_at DESC LIMIT 1)
+         WHERE a.name IS NOT NULL`
+      )
+      .bind(boundsJson),
+  ]);
+
+  const blank = () => new Array<number | null>(bounds.length).fill(null);
+
+  const accounts = new Map<string, { usage: (number | null)[]; credits: (number | null)[]; balance: (number | null)[] }>();
+  for (const r of accountRes.results ?? []) {
+    const acc = accounts.get(r.account_name) ?? { usage: blank(), credits: blank(), balance: blank() };
+    acc.usage[r.i] = r.total_usage;
+    acc.credits[r.i] = r.total_credits;
+    acc.balance[r.i] = r.balance;
+    accounts.set(r.account_name, acc);
+  }
+
+  const keys = new Map<string, { account: string; hash: string; usage: (number | null)[] }>();
+  for (const r of keyRes.results ?? []) {
+    const id = `${r.account_name}\n${r.key_hash}`;
+    const key = keys.get(id) ?? { account: r.account_name, hash: r.key_hash, usage: blank() };
+    key.usage[r.i] = r.usage;
+    keys.set(id, key);
+  }
+
+  return {
+    dates,
+    accounts: [...accounts].map(([name, a]) => ({
+      name,
+      // An account has no "new key" case: without a baseline its first day is unknown.
+      spend: toDailySpend(a.usage, bounds.map(() => false)),
+      balance: a.balance.slice(1),
+      topup: toDailySpend(a.credits, bounds.map(() => false)),
+    })),
+    keys: [...keys.values()].map((k) => ({
+      account: k.account,
+      hash: k.hash,
+      spend: toDailySpend(k.usage, accounts.get(k.account)?.usage.map((u) => u != null) ?? bounds.map(() => false)),
+    })),
+  };
+}
+
+interface ActivityRow {
+  date: string;
+  model: string;
+  provider: string;
+  usage: number;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+}
+
+/**
+ * Account-wide activity by UTC day, model and provider, plus live key metadata D1 doesn't store.
+ * One failing account doesn't hide the others.
+ */
+async function getActivity(accountsSecret: string, days: number) {
+  const dates = windowDates(days);
+  const accounts = await Promise.all(
+    parseAccounts(accountsSecret).map(async ({ name, managementKey }) => {
+      const [activity, keyList] = await Promise.allSettled([fetchActivity(managementKey), fetchAllKeys(managementKey)]);
+      if (activity.status === "rejected") console.error(`Activity fetch failed for account "${name}":`, activity.reason);
+      if (keyList.status === "rejected") console.error(`Key metadata fetch failed for account "${name}":`, keyList.reason);
+
+      const rows = new Map<string, ActivityRow>();
+      for (const item of activity.status === "fulfilled" ? activity.value : []) {
+        const date = item.date.slice(0, 10);
+        if (date < dates[0]) continue;
+        const provider = item.provider_name || "Unknown";
+        const id = `${date}\n${item.model}\n${provider}`;
+        const row = rows.get(id) ?? {
+          date, model: item.model, provider,
+          usage: 0, requests: 0, prompt_tokens: 0, completion_tokens: 0, reasoning_tokens: 0, cached_tokens: 0,
+        };
+        row.usage += item.usage;
+        row.requests += item.requests;
+        row.prompt_tokens += item.prompt_tokens;
+        row.completion_tokens += item.completion_tokens;
+        row.reasoning_tokens += item.reasoning_tokens ?? 0;
+        row.cached_tokens += item.cached_tokens ?? 0;
+        rows.set(id, row);
+      }
+
+      return {
+        name,
+        rows: [...rows.values()],
+        error: activity.status === "rejected",
+        keys_error: keyList.status === "rejected",
+        keys: (keyList.status === "fulfilled" ? keyList.value : []).map((k) => ({
+          hash: k.hash,
+          label: k.label,
+          created_at: k.created_at,
+          last_used_at: k.last_used_at,
+        })),
+      };
+    })
+  );
+  return { dates, accounts };
 }
