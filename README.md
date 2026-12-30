@@ -85,6 +85,7 @@ the `X-API-Key` header server-side, so the shared secret never reaches the brows
 - `GET /api/activity?days=1..30`: spend, requests and tokens by day, model and provider, plus each key's
   created/last-used dates, live from OpenRouter (completed UTC days only).
 - "Unused keys" relies on OpenRouter's `last_used_at`, which has no records before the end of 2025.
+- Browsers cache assets for 4 hours: bump `?v=` in `index.html` and `app.js` when changing the JS or CSS.
 - After changing `workers/api`, deploy it before the dashboard: the page reads both endpoints.
 
 ## Decisions locked in

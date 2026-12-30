@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=2";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -280,7 +280,8 @@ function accountPanel(acc) {
     table: () => dataTable(["Key", `${state.days} days`, "All time"], keyRows.map((r) => [r.name, usd(r.value), usd(r.app.usage)])),
   }));
 
-  const providers = groupTotals(rows, "provider", metric.get);
+  // OpenRouter tags providers with a variant ("deepinfra/fp8/flex"); group by the provider itself.
+  const providers = groupTotals(rows.map((r) => ({ ...r, provider: r.provider.split("/")[0] })), "provider", metric.get);
   const providerRows = providers.length > 6 ? [...providers.slice(0, 5), { name: `${providers.length - 5} others`, value: sum(providers.slice(5).map((p) => p.value)) }] : providers;
   panel.append(card(id("providers"), {
     title: `${metric.name} by provider`, sub: "Who served the requests", empty: activityEmpty,
