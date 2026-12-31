@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LLMSTATS · Neulab</title>
-<link rel="stylesheet" href="style.css?v=5" />
+<link rel="stylesheet" href="style.css?v=6" />
 <script>
   try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
@@ -15,6 +15,7 @@
   <div class="brand"><span class="brand-glyph" aria-hidden="true">◆</span> LLMSTATS <span class="brand-tag">Neulab OpenRouter spend</span></div>
   <div class="topbar-right">
     <span class="status" role="status"><i id="conn-dot"></i><span id="conn-label">Connecting</span></span>
+    <button class="btn" id="access-btn" type="button" hidden>Demo access</button>
     <button class="btn" id="theme-btn" type="button">Light mode</button>
     <button class="btn" id="signout-btn" type="button" hidden>Sign out</button>
   </div>
@@ -47,7 +48,31 @@
   <div id="drawer-body"></div>
 </dialog>
 
+<dialog id="access" aria-labelledby="access-title">
+  <div class="drawer-head">
+    <h2 id="access-title">Demo access</h2>
+    <button id="access-close" class="btn" type="button">Close panel</button>
+  </div>
+  <div class="access-body">
+    <p id="access-state" class="access-state" role="status"></p>
+    <p>While it's open, anyone with a Google account can sign in and see the made-up demo. You always see your live data.</p>
+    <div class="access-row" role="group" aria-labelledby="access-days">
+      <span id="access-days"></span>
+      <button class="btn" type="button" data-days="1">1 day</button>
+      <button class="btn" type="button" data-days="2">2 days</button>
+      <button class="btn" type="button" data-days="7">1 week</button>
+    </div>
+    <form class="access-row" id="access-form">
+      <label for="access-until">Or end at (Singapore time)</label>
+      <input class="search" id="access-until" type="datetime-local" required />
+      <button class="btn" type="submit">Set end time</button>
+    </form>
+    <button class="btn" id="access-end" type="button">Close the demo now</button>
+    <p id="access-error" role="alert"></p>
+  </div>
+</dialog>
+
 <footer>Days are UTC, matching OpenRouter. Snapshots every 15 minutes; model, provider and token data covers completed days only, up to 30 days back.</footer>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=6"></script>
 </body>
 </html>

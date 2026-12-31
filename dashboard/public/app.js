@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=5";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=6";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -47,6 +47,7 @@ const plural = (n, word) => `${compact(n)} ${word}${n === 1 ? "" : "s"}`;
 async function apiGet(path) {
   const res = await fetch(`/api${path}`);
   if (res.status === 401) showSignIn("Your session ended. Sign in again.");
+  if (res.status === 403) showClosed();
   if (!res.ok) throw new Error(`API ${path} -> ${res.status}`);
   return res.json();
 }
@@ -384,6 +385,7 @@ async function loadKeyModels() {
   } finally {
     keyModelsBusy = false;
   }
+  if (!data) return;
   for (const box of main.querySelectorAll("[data-key-card]")) {
     const acc = data.accounts.find((a) => a.name === box.dataset.keyCard);
     if (acc) box.replaceWith(keyCard(acc));
@@ -788,6 +790,7 @@ function showSync(synced) {
 
 let busy = false;
 async function refresh() {
+  paintAccess();
   if (busy || !signedIn) return;
   busy = true;
   try {
@@ -800,6 +803,7 @@ async function refresh() {
       const [apps, daily] = await Promise.allSettled([apiGet("/apps"), apiGet("/daily?days=30")]);
       if (apps.status === "rejected") throw apps.reason;
       if (daily.status === "rejected") console.error(daily.reason);
+      if (!signedIn) return;
       const before = data && JSON.stringify(data);
       const next = {
         accounts: [...account.accounts].sort((a, b) => a.name.localeCompare(b.name)),
@@ -815,6 +819,7 @@ async function refresh() {
       }
       const activity = (await activityReq) ?? next.activity;
       activityPending = false;
+      if (!signedIn) return;
       if (firstLoad || JSON.stringify({ ...next, activity }) !== before) {
         data = { ...next, activity };
         render();
@@ -845,24 +850,45 @@ function loadGoogle() {
   });
 }
 
-async function showSignIn(message = "") {
-  if (!signedIn && el("google-btn")) return;
+/** Clears everything that belongs to a signed-in view. */
+function leaveDashboard() {
   signedIn = false;
   data = null;
   keyModels = null;
   if (drawer.open) drawer.close();
+  if (el("access").open) el("access").close();
   hideTip();
   document.querySelector(".filters").hidden = true;
-  el("signout-btn").hidden = true;
+  el("access-btn").hidden = true;
   el("demo-note").hidden = true;
+}
+
+/** For visitors who are signed in while the demo is closed. */
+function showClosed() {
+  leaveDashboard();
+  el("signout-btn").hidden = false;
+  setStatus("", "Demo closed");
+  main.replaceChildren(h("section", { class: "signin card" },
+    h("h1", {}, "This demo is closed"),
+    h("p", {}, "The owner opens it for a limited time. If you were invited to see it, ask them to open it again.")));
+}
+
+async function showSignIn(message = "") {
+  if (!signedIn && el("google-btn")) return;
+  leaveDashboard();
+  el("signout-btn").hidden = true;
   setStatus("", "Signed out");
   const note = h("p", { class: "signin-error", role: "alert" }, message);
+  const intro = h("p", {}, "Sign in with your Google account.");
   main.replaceChildren(h("section", { class: "signin card" },
     h("h1", {}, "Sign in to LLMSTATS"),
-    h("p", {}, "Use any Google account. The owner sees live data; everyone else gets a demo with made-up numbers."),
+    intro,
     h("div", { id: "google-btn" }), note));
   try {
     const [me] = await Promise.all([getMe(), loadGoogle()]);
+    intro.textContent = me.demoOpen
+      ? "Use any Google account. The owner sees live data; everyone else gets a demo with made-up numbers."
+      : "The demo is closed right now, so only the owner can use the dashboard.";
     if (!me.clientId) throw new Error("GOOGLE_CLIENT_ID is not set");
     google.accounts.id.initialize({
       client_id: me.clientId,
@@ -897,12 +923,15 @@ async function start() {
     return;
   }
   if (!me.role) return showSignIn();
+  if (me.role !== "admin" && !me.demoOpen) return showClosed();
   signedIn = true;
   document.querySelector(".filters").hidden = false;
   el("signout-btn").hidden = false;
   el("signout-btn").title = `Signed in as ${me.email}`;
   demo = me.role !== "admin";
   el("demo-note").hidden = !demo;
+  access = demo ? null : { until: me.demoUntil ? Date.parse(me.demoUntil) : null, error: !!me.demoError };
+  el("access-btn").hidden = demo;
   main.replaceChildren(h("p", { class: "empty" }, "Loading usage…"));
   refresh();
 }
@@ -913,6 +942,61 @@ el("signout-btn").addEventListener("click", async () => {
   window.google?.accounts?.id?.disableAutoSelect();
   // A full reload also drops any request still in flight.
   location.reload();
+});
+
+// ---- demo access (admin only; the server checks this too) ----
+
+let access = null;
+
+function paintAccess() {
+  if (!access) return;
+  const open = access.until !== null && access.until > Date.now();
+  const when = open ? localTime(new Date(access.until).toISOString()) : "";
+  el("access-btn").textContent = access.error ? "Demo access: unknown" : open ? "Demo open" : "Demo closed";
+  el("access-btn").title = open ? `Until ${when} Singapore time` : "";
+  el("access-state").textContent = access.error
+    ? "Couldn't read the setting. Visitors are kept out until it can be read."
+    : open ? `Open until ${when} Singapore time` : "Closed. Only you can use the dashboard.";
+  el("access-days").textContent = open ? "Extend by" : "Open for";
+  el("access-end").hidden = !open && !access.error;
+}
+
+async function saveAccess(change) {
+  const buttons = el("access").querySelectorAll(".access-body button");
+  el("access-error").textContent = "";
+  for (const b of buttons) b.disabled = true;
+  try {
+    const res = await fetch("/auth/demo-access", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+    if (res.status === 401) return showSignIn("Your session ended. Sign in again.");
+    if (res.status === 400) return void (el("access-error").textContent = "Pick an end time in the future, up to a year from now.");
+    if (!res.ok) throw new Error(`/auth/demo-access -> ${res.status}`);
+    const { demoUntil } = await res.json();
+    access = { until: demoUntil ? Date.parse(demoUntil) : null, error: false };
+    paintAccess();
+  } catch (err) {
+    console.error(err);
+    el("access-error").textContent = "Couldn't confirm the change. Reload to see the current setting, then try again.";
+  } finally {
+    for (const b of buttons) b.disabled = false;
+  }
+}
+
+el("access-btn").addEventListener("click", () => {
+  el("access-error").textContent = "";
+  paintAccess();
+  el("access").showModal();
+});
+el("access-close").addEventListener("click", () => el("access").close());
+el("access").addEventListener("click", (e) => {
+  if (e.target === el("access")) el("access").close();
+  const { days } = e.target.dataset;
+  if (days) saveAccess({ addDays: Number(days) });
+});
+el("access-end").addEventListener("click", () => saveAccess({ close: true }));
+el("access-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  // The field has no time zone of its own; the dashboard shows Singapore time.
+  saveAccess({ until: `${el("access-until").value}:00+08:00` });
 });
 
 start();

@@ -82,7 +82,9 @@ the `X-API-Key` header server-side, so the shared secret never reaches the brows
 ### Dashboard sign-in
 
 Everyone signs in with Google. The Pages Function decides what they get: `ADMIN_EMAIL` sees live data,
-any other Google account gets made-up data from `dashboard/server/demo.ts` with a notice on top.
+any other Google account gets made-up data from `dashboard/server/demo.ts` with a notice on top, but only while
+the admin has the demo open. It starts closed. The admin opens it for a set time with the "Demo closed" button;
+the end time is the `demo_access` row in D1, checked on every visitor request (`dashboard/server/access.ts`).
 Live data is never sent to anyone else's browser, and missing config means nobody gets in.
 
 1. In Google Cloud, create an OAuth client of type "Web application" with `https://llmstats.neulab.xyz`
@@ -95,6 +97,8 @@ Live data is never sent to anyone else's browser, and missing config means nobod
    - `SESSION_SECRET`: a long random string (32+ characters); changing it signs everyone out
 3. Older Pages deployments stay reachable at their own `pages.dev` addresses with the secrets they were
    deployed with. When access rules change, rotate `API_SHARED_SECRET` on the Worker and the Pages project.
+
+An existing database needs `d1/migrations/0002_add_demo_access.sql` before `workers/api` is deployed.
 
 Run `npm test` after touching `dashboard/server`.
 

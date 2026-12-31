@@ -75,6 +75,16 @@ export default {
         );
       }
 
+      if (parts.length === 2 && parts[1] === "demo-access") {
+        if (req.method === "PUT") {
+          const body = (await req.json().catch(() => null)) as { open_until?: unknown } | null;
+          const until = body?.open_until;
+          if (until !== null && (typeof until !== "string" || Number.isNaN(Date.parse(until)))) return json({ error: "bad open_until" }, 400);
+          return json(await setDemoAccess(env.DB, until));
+        }
+        return json(await getDemoAccess(env.DB));
+      }
+
       return json({ error: "not found" }, 404);
     } catch (err) {
       console.error(err);
@@ -88,6 +98,24 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json", ...CORS_HEADERS },
   });
+}
+
+/** When the dashboard's demo closes for visitors; null means it is closed. */
+async function getDemoAccess(db: D1Database) {
+  const row = await db.prepare("SELECT open_until FROM demo_access WHERE id = 1").first<{ open_until: string | null }>();
+  return { open_until: row?.open_until ?? null };
+}
+
+async function setDemoAccess(db: D1Database, until: string | null) {
+  const value = until === null ? null : new Date(until).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO demo_access (id, open_until, updated_at) VALUES (1, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET open_until = excluded.open_until, updated_at = excluded.updated_at`
+    )
+    .bind(value, new Date().toISOString())
+    .run();
+  return { open_until: value };
 }
 
 async function getApps(db: D1Database) {

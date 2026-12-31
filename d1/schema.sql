@@ -31,3 +31,10 @@ CREATE TABLE telegram_config (
   last_low_balance_alert_at TEXT,        -- ISO 8601 UTC, null until first alert; 6h cooldown enforced against this
   enabled INTEGER NOT NULL DEFAULT 1
 );
+
+-- When the demo closes for signed-in visitors who aren't the admin. No row, or null, means closed.
+CREATE TABLE demo_access (
+  id INTEGER PRIMARY KEY CHECK (id = 1),  -- single row
+  open_until TEXT,                        -- ISO 8601 UTC
+  updated_at TEXT NOT NULL
+);

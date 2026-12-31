@@ -89,6 +89,12 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .signin .signin-error { color: var(--ink); }
 .signin .signin-error:empty { display: none; }
 #google-btn { min-height: 44px; color-scheme: light; }
+.access-body { display: grid; gap: 18px; justify-items: start; }
+.access-body p { color: var(--ink-2); max-width: 60ch; }
+.access-body .access-state { color: var(--ink); font-size: 18px; font-weight: 500; }
+.access-body #access-error { color: var(--ink); }
+.access-body #access-error:empty { display: none; }
+.access-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .empty { color: var(--ink-2); padding: 28px 0; text-align: center; font-size: 14px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; min-width: 0; }
