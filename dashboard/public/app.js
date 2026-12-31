@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=4";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=5";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -46,6 +46,7 @@ const plural = (n, word) => `${compact(n)} ${word}${n === 1 ? "" : "s"}`;
 
 async function apiGet(path) {
   const res = await fetch(`/api${path}`);
+  if (res.status === 401) showSignIn("Your session ended. Sign in again.");
   if (!res.ok) throw new Error(`API ${path} -> ${res.status}`);
   return res.json();
 }
@@ -781,12 +782,13 @@ function setStatus(kind, text, title = "") {
 
 function showSync(synced) {
   const stale = synced && Date.now() - Date.parse(synced) > STALE_AFTER_MS;
+  if (demo) return setStatus("", "Demo data");
   setStatus(stale ? "warn" : "ok", synced ? `${stale ? "Stale, synced" : "Live, synced"} ${ago(synced)}` : "No data yet", synced ? localTime(synced) : "");
 }
 
 let busy = false;
 async function refresh() {
-  if (busy) return;
+  if (busy || !signedIn) return;
   busy = true;
   try {
     const account = await apiGet("/account");
@@ -823,12 +825,95 @@ async function refresh() {
     loadKeyModels();
   } catch (err) {
     console.error(err);
-    setStatus("err", "Offline");
-    if (!data) main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the API. Retrying every minute."));
+    if (signedIn) setStatus("err", "Offline");
+    if (!data && signedIn) main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the API. Retrying every minute."));
   } finally {
     busy = false;
   }
 }
 
-refresh();
+// ---- sign-in ----
+
+let signedIn = false;
+let demo = false;
+
+function loadGoogle() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = h("script", { src: "https://accounts.google.com/gsi/client", async: true, onload: resolve, onerror: () => reject(new Error("Google sign-in didn't load")) });
+    document.head.append(script);
+  });
+}
+
+async function showSignIn(message = "") {
+  if (!signedIn && el("google-btn")) return;
+  signedIn = false;
+  data = null;
+  keyModels = null;
+  if (drawer.open) drawer.close();
+  hideTip();
+  document.querySelector(".filters").hidden = true;
+  el("signout-btn").hidden = true;
+  el("demo-note").hidden = true;
+  setStatus("", "Signed out");
+  const note = h("p", { class: "signin-error", role: "alert" }, message);
+  main.replaceChildren(h("section", { class: "signin card" },
+    h("h1", {}, "Sign in to LLMSTATS"),
+    h("p", {}, "Use any Google account. The owner sees live data; everyone else gets a demo with made-up numbers."),
+    h("div", { id: "google-btn" }), note));
+  try {
+    const [me] = await Promise.all([getMe(), loadGoogle()]);
+    if (!me.clientId) throw new Error("GOOGLE_CLIENT_ID is not set");
+    google.accounts.id.initialize({
+      client_id: me.clientId,
+      callback: async ({ credential }) => {
+        note.textContent = "";
+        const res = await fetch("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }) }).catch(() => null);
+        if (res?.ok) return start();
+        note.textContent = "Sign-in didn't work. Try again.";
+      },
+    });
+    google.accounts.id.renderButton(el("google-btn"), { theme: "filled_blue", size: "large", text: "signin_with", width: 260 });
+  } catch (err) {
+    console.error(err);
+    note.textContent = "Google sign-in isn't available right now. Reload to try again.";
+  }
+}
+
+async function getMe() {
+  const res = await fetch("/auth/me");
+  if (!res.ok) throw new Error(`/auth/me -> ${res.status}`);
+  return res.json();
+}
+
+async function start() {
+  let me;
+  try {
+    me = await getMe();
+  } catch (err) {
+    console.error(err);
+    setStatus("err", "Offline");
+    main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the server. Reload to try again."));
+    return;
+  }
+  if (!me.role) return showSignIn();
+  signedIn = true;
+  document.querySelector(".filters").hidden = false;
+  el("signout-btn").hidden = false;
+  el("signout-btn").title = `Signed in as ${me.email}`;
+  demo = me.role !== "admin";
+  el("demo-note").hidden = !demo;
+  main.replaceChildren(h("p", { class: "empty" }, "Loading usage…"));
+  refresh();
+}
+
+el("signout-btn").addEventListener("click", async () => {
+  const res = await fetch("/auth/logout", { method: "POST" }).catch(() => null);
+  if (!res?.ok) return;
+  window.google?.accounts?.id?.disableAutoSelect();
+  // A full reload also drops any request still in flight.
+  location.reload();
+});
+
+start();
 setInterval(refresh, 60_000);

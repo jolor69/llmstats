@@ -54,6 +54,8 @@ h2, h3, p { margin: 0; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--account-1); outline-offset: 2px; }
 
+[hidden] { display: none !important; }
+.demo-note { padding: 10px 24px; text-align: center; font-size: 14px; background: var(--raised); border-bottom: 1px solid var(--border); }
 .topbar, .filters, main, footer { max-width: 1440px; margin: 0 auto; padding-inline: 24px; }
 .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-block: 18px 8px; }
 .brand { font-weight: 600; font-size: 17px; }
@@ -81,6 +83,12 @@ button, input, select { font: inherit; color: inherit; }
 .search { margin-left: auto; width: 200px; }
 
 main { padding-block: 12px 32px; display: grid; gap: 28px; }
+.signin { justify-self: center; width: min(420px, 100%); margin-top: 8vh; padding: 28px; display: grid; gap: 14px; }
+.signin h1 { margin: 0; font-size: 22px; font-weight: 600; }
+.signin p { color: var(--ink-2); }
+.signin .signin-error { color: var(--ink); }
+.signin .signin-error:empty { display: none; }
+#google-btn { min-height: 44px; color-scheme: light; }
 .empty { color: var(--ink-2); padding: 28px 0; text-align: center; font-size: 14px; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; min-width: 0; }

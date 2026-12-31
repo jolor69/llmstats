@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["functions/**/*.ts"]
+  "include": ["functions/**/*.ts", "server/**/*.ts"]
 }

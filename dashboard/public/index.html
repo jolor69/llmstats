@@ -4,21 +4,23 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LLMSTATS · Neulab</title>
-<link rel="stylesheet" href="style.css?v=4" />
+<link rel="stylesheet" href="style.css?v=5" />
 <script>
   try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
 </head>
 <body>
+<div class="demo-note" id="demo-note" role="note" hidden><b>Demo.</b> This page is here to show how the dashboard is designed. Every account, app, model and number is made up, and no live data is shown.</div>
 <header class="topbar">
   <div class="brand"><span class="brand-glyph" aria-hidden="true">◆</span> LLMSTATS <span class="brand-tag">Neulab OpenRouter spend</span></div>
   <div class="topbar-right">
     <span class="status" role="status"><i id="conn-dot"></i><span id="conn-label">Connecting</span></span>
     <button class="btn" id="theme-btn" type="button">Light mode</button>
+    <button class="btn" id="signout-btn" type="button" hidden>Sign out</button>
   </div>
 </header>
 
-<div class="filters" role="group" aria-label="Filters">
+<div class="filters" hidden role="group" aria-label="Filters">
   <div class="seg" id="range-seg" role="group" aria-label="Date range">
     <button type="button" data-v="7">7 days</button>
     <button type="button" data-v="14">14 days</button>
@@ -46,6 +48,6 @@
 </dialog>
 
 <footer>Days are UTC, matching OpenRouter. Snapshots every 15 minutes; model, provider and token data covers completed days only, up to 30 days back.</footer>
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

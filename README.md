@@ -79,6 +79,25 @@ the `X-API-Key` header server-side, so the shared secret never reaches the brows
      ```
    - Attach custom domain `llmstats.neulab.xyz` to the Pages project in the Cloudflare dashboard.
 
+### Dashboard sign-in
+
+Everyone signs in with Google. The Pages Function decides what they get: `ADMIN_EMAIL` sees live data,
+any other Google account gets made-up data from `dashboard/server/demo.ts` with a notice on top.
+Live data is never sent to anyone else's browser, and missing config means nobody gets in.
+
+1. In Google Cloud, create an OAuth client of type "Web application" with `https://llmstats.neulab.xyz`
+   as an authorized JavaScript origin. No client secret or redirect URI is needed.
+   The app must be published ("In production"), or only listed test users can sign in.
+2. Set these on the Pages project with `wrangler pages secret put <NAME> --project-name=llmstats-dashboard`,
+   then deploy the dashboard:
+   - `GOOGLE_CLIENT_ID`: the client ID from step 1
+   - `ADMIN_EMAIL`: the one Google account that sees live data
+   - `SESSION_SECRET`: a long random string (32+ characters); changing it signs everyone out
+3. Older Pages deployments stay reachable at their own `pages.dev` addresses with the secrets they were
+   deployed with. When access rules change, rotate `API_SHARED_SECRET` on the Worker and the Pages project.
+
+Run `npm test` after touching `dashboard/server`.
+
 ### Dashboard data
 
 - `GET /api/daily?days=1..30`: spend per UTC day for each account and key, plus closing balance and top-ups, from D1.
