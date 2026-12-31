@@ -2,6 +2,7 @@
 // Series colours are always CSS variables, so both themes work without a redraw.
 // API strings (key labels, model names) only ever go through textContent.
 
+const TIP_ROWS = 12;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function assign(node, attrs, children) {
@@ -165,9 +166,9 @@ export function timeChart({ kind, dates, series, fmt, money = true, area = false
           const y0 = y(acc);
           acc += q.values[i];
           const isTop = j === parts.length - 1;
-          // 2px surface gap between segments, taken from the lower one.
-          const y1 = y(acc) + (isTop ? 0 : 2);
-          if (y0 - y1 < 0.4) {
+          // 2px surface gap between segments, taken from the lower one unless it is too thin to spare it.
+          const y1 = y(acc) + (isTop || y0 - y(acc) < 4 ? 0 : 2);
+          if (y0 - y1 < 0.1) {
             if (parts.length > 1) return;
             col.append(s("path", { d: columnPath(x(i) - bw / 2, bottom - 1, bw, bottom, false), fill: q.color, "data-k": q.id }));
             return;
@@ -216,7 +217,14 @@ export function timeChart({ kind, dates, series, fmt, money = true, area = false
       cursor.setAttribute("visibility", "visible");
       let rows = series.map((q) => ({ color: q.color, label: q.name, value: q.values[i] == null ? "No data" : fmt(q.values[i]), v: q.values[i] }));
       if (hideNull) rows = rows.filter((r, j) => r.v != null && !(series[j].dash && series.some((q) => !q.dash && q.values[i] != null)));
-      if (kind === "columns" && series.length > 1) rows = rows.filter((r) => r.v > 0).reverse();
+      if (kind === "columns" && series.length > 1) {
+        rows = rows.filter((r) => r.v > 0).sort((a, b) => b.v - a.v);
+        // Keep the tooltip on screen; the table lists every value.
+        if (rows.length > TIP_ROWS) {
+          const rest = rows.splice(TIP_ROWS);
+          rows.push({ label: `${rest.length} more, see Table`, value: fmt(rest.reduce((a, r) => a + r.v, 0)) });
+        }
+      }
       if (total && rows.length !== 1) rows.push({ label: "Total", value: fmt(sums[i]) });
       showTip(cx, cy, longDate(dates[i]), rows, note?.(i));
     };
@@ -265,10 +273,11 @@ export function donut({ parts, fmt, caption, label }) {
     // A full circle can't be drawn as one arc.
     const a1 = Math.min((at / total) * 2 * Math.PI, a0 + 2 * Math.PI - 1e-3);
     const big180 = a1 - a0 > Math.PI ? 1 : 0;
-    const share = `${((p.value / total) * 100).toFixed(1)}%`;
+    const pct = (p.value / total) * 100;
+    const share = pct < 0.1 ? "<0.1%" : `${pct.toFixed(1)}%`;
     const slice = s("path", {
       d: `M${pt(a0, R)}A${R},${R} 0 ${big180} 1 ${pt(a1, R)}L${pt(a1, r)}A${r},${r} 0 ${big180} 0 ${pt(a0, r)}Z`,
-      fill: p.color, class: visible.length > 1 ? "slice" : "slice solo", "data-k": p.id,
+      fill: p.color, class: visible.length < 2 ? "slice solo" : (a1 - a0) * R < 5 ? "slice thin" : "slice", "data-k": p.id,
       tabindex: "0", role: "img", "aria-label": `${p.name}: ${fmt(p.value)}, ${share}`,
     });
     const on = () => { big.textContent = share; small.textContent = fmt(p.value); };
@@ -284,18 +293,25 @@ export function donut({ parts, fmt, caption, label }) {
   return svg;
 }
 
-/** rows: [{ name, value, onclick?, tip?: rows }], drawn largest first in one colour. */
+/**
+ * rows: [{ name, value, onclick?, tip?: rows, segments?: [{ name, value, color }], note? }], drawn in one colour.
+ * With `segments` the bar is split into parts, which are also listed by name underneath.
+ */
 export function rankedBars({ rows, color, fmt }) {
   const max = Math.max(...rows.map((r) => r.value), 0) || 1;
   return h("div", { class: "bars" }, rows.map((r, i) => {
     const row = h(r.onclick ? "button" : "div", {
       class: "bar-row", type: r.onclick && "button", tabindex: r.onclick ? null : "0", onclick: r.onclick,
-      role: r.onclick ? null : "img", "aria-label": `${r.name}: ${fmt(r.value)}`,
+      role: r.onclick ? null : "img", "aria-label": [`${r.name}: ${fmt(r.value)}`, ...(r.segments ?? []).map((p) => `${p.name} ${fmt(p.value)}`)].join(", "),
     },
       h("span", { class: "bar-name" }, r.name),
       h("span", { class: "bar-track" },
-        h("span", { class: "bar-fill", style: `width:${(r.value / max) * 100}%;background:${color};animation-delay:${i * 30}ms` })),
-      h("span", { class: "bar-value" }, fmt(r.value)));
+        h("span", { class: `bar-fill${r.segments?.length ? " split" : ""}`, style: `width:${(r.value / max) * 100}%;${r.segments?.length ? "" : `background:${color};`}animation-delay:${i * 30}ms` },
+          (r.segments ?? []).filter((p) => p.value > 0).map((p) => h("i", { "data-k": p.name, style: `flex:${p.value} 1 0;background:${p.color}` })))),
+      h("span", { class: "bar-value" }, fmt(r.value)),
+      r.segments?.length > 0 && h("span", { class: "bar-parts" }, r.segments.map((p) =>
+        h("span", { "data-k": p.name }, h("i", { style: `background:${p.color}` }), p.name.slice(p.name.indexOf("/") + 1), h("b", {}, fmt(p.value))))),
+      r.note && h("span", { class: "bar-parts" }, r.note));
     tipOn(row, () => [r.name, r.tip ?? [{ color, label: "", value: fmt(r.value) }]]);
     return row;
   }));

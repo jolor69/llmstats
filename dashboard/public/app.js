@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=3";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=4";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -13,9 +13,7 @@ const FORECAST_WINDOWS = [3, 7, 14, 30];
 const HEADLINE_WINDOW = 7;
 const FORECAST_CHART_DAYS = 45;
 const MODEL_SLOTS = 6;
-const MODELS_PER_ACCOUNT = 5;
 const TOP_KEYS = 8;
-const OTHER = "Other models";
 // OpenRouter reports last_used_at as null when a key has no use recorded since the end of 2025.
 const USE_RECORDED_SINCE = Date.UTC(2026, 0, 1);
 const IDLE_PERIODS = [
@@ -27,6 +25,9 @@ const IDLE_PERIODS = [
 const state = { days: 30, account: "all", metric: "usage", query: "", idle: "1m" };
 let data = null; // { apps, accounts, aggregate, daily, activity }
 let modelColor = new Map();
+let activityPending = false; // first load only: OpenRouter hasn't answered yet
+let keyModels = null; // { dates, keys: [{ account, hash, rows, error }] }
+let keyModelsFailed = false;
 let openKey = null;
 let expanded = new Set(); // accounts whose full key list is showing
 const tableViews = new Set(); // cards switched to their table twin
@@ -52,6 +53,7 @@ async function apiGet(path) {
 function ago(iso) {
   if (!iso) return "–";
   const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
   if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ago`;
   return `${Math.floor(mins / 1440)}d ago`;
@@ -62,37 +64,41 @@ const localTime = (iso) =>
 // ---- shaping ----
 
 /**
- * Six model hues shared by both accounts, so a model keeps its colour everywhere and across
- * filters. They go to the models with the largest share of an account's 30-day spend, using
- * shares rather than dollars so the smaller account isn't left all grey.
+ * Each account's six biggest models (30 days, by the selected measure) get a hue; every other model is
+ * still drawn and listed on its own, in grey, since more hues couldn't be told apart. Models in both
+ * accounts' top six are placed first so they have the same colour in each. Fills modelColor: account -> model -> colour.
  */
 function assignModelColors() {
-  const score = new Map();
-  for (const a of data.activity?.accounts ?? []) {
-    const total = sum(a.rows.map((r) => r.usage)) || 1;
-    for (const r of a.rows) score.set(r.model, (score.get(r.model) ?? 0) + r.usage / total);
+  const { get } = METRICS[state.metric];
+  const tops = (data.activity?.accounts ?? []).map((a) => ({ name: a.name, models: groupTotals(a.rows, "model", get).slice(0, MODEL_SLOTS).map((m) => m.name) }));
+  modelColor = new Map(tops.map((t) => [t.name, new Map()]));
+  const homes = (m) => tops.filter((t) => t.models.includes(m)).map((t) => modelColor.get(t.name));
+  const all = [...new Set(tops.flatMap((t) => t.models))];
+  for (const m of [...all.filter((x) => homes(x).length > 1), ...all.filter((x) => homes(x).length === 1)]) {
+    const maps = homes(m);
+    for (let slot = 1; slot <= MODEL_SLOTS; slot++) {
+      const color = `var(--model-${slot})`;
+      if (maps.some((map) => [...map.values()].includes(color))) continue;
+      maps.forEach((map) => map.set(m, color));
+      break;
+    }
   }
-  const picked = [...score].sort((x, y) => y[1] - x[1]).slice(0, MODEL_SLOTS);
-  modelColor = new Map(picked.map(([m], i) => [m, `var(--model-${i + 1})`]));
 }
 
-function modelSeries(rows, dates, get) {
-  const spend = new Map();
-  for (const r of rows) if (modelColor.has(r.model)) spend.set(r.model, (spend.get(r.model) ?? 0) + r.usage);
-  const shown = new Set([...spend].sort((a, b) => b[1] - a[1]).slice(0, MODELS_PER_ACCOUNT).map(([m]) => m));
+/** One series per model with any activity, biggest first. */
+function modelSeries(account, rows, dates, get) {
   const index = new Map(dates.map((d, i) => [d, i]));
   const byModel = new Map();
   for (const r of rows) {
     const i = index.get(r.date);
     if (i === undefined) continue;
-    const id = shown.has(r.model) ? r.model : OTHER;
-    if (!byModel.has(id)) byModel.set(id, dates.map(() => 0));
-    byModel.get(id)[i] += get(r);
+    if (!byModel.has(r.model)) byModel.set(r.model, dates.map(() => 0));
+    byModel.get(r.model)[i] += get(r);
   }
-  // Fixed palette order, "Other" last.
-  return [...modelColor.keys(), OTHER]
-    .filter((m) => byModel.has(m) && sum(byModel.get(m)) > 0)
-    .map((m) => ({ id: m, name: m, color: modelColor.get(m) ?? "var(--other)", values: byModel.get(m) }));
+  return [...byModel]
+    .map(([name, values]) => ({ id: name, name, color: modelColor.get(account)?.get(name) ?? "var(--other)", values, value: sum(values) }))
+    .filter((m) => m.value > 0)
+    .sort((a, b) => b.value - a.value);
 }
 
 function groupTotals(rows, key, get) {
@@ -323,6 +329,67 @@ function forecastCard(acc, fc, color) {
   return box;
 }
 
+// ---- spend by key, split by model ----
+
+function keyCard(acc) {
+  const color = accountColor(acc.name);
+  const days = data.daily?.keys.filter((k) => k.account === acc.name) ?? [];
+  const from = data.daily ? inRange(data.daily.dates)[0] : "";
+  const rows = data.apps.filter((a) => a.account === acc.name).map((app) => {
+    const value = sum(inRange(days.find((k) => k.hash === app.hash)?.spend ?? []));
+    const found = keyModels?.keys.find((k) => k.hash === app.hash && k.account === acc.name);
+    const used = (found?.rows ?? []).filter((r) => r.date >= from);
+    const paid = groupTotals(used, "model", (r) => r.usage);
+    // Models called at no cost still count as used.
+    const free = [...new Set(used.map((r) => r.model))].filter((m) => !paid.some((p) => p.name === m)).sort().map((name) => ({ name, value: 0 }));
+    const models = [...paid, ...free].map((m) => ({ ...m, color: modelColor.get(acc.name)?.get(m.name) ?? "var(--other)" }));
+    return { app, name: app.label, value, models, error: keyModelsFailed || found?.error, rest: value - sum(models.map((m) => m.value)) };
+  }).filter((r) => r.value > 0).sort((a, b) => b.value - a.value);
+
+  const section = card(`${acc.name}/keys`, {
+    title: "Spend by key and model",
+    sub: `${plural(rows.length, "active key")}. Select one for its detail`,
+    empty: data.daily ? "No key spent anything in this range." : "Couldn't load daily history.",
+    chart: rows.length && (() => rankedBars({
+      color, fmt: usd,
+      rows: rows.map((r) => {
+        // Today's spend is in the total, but OpenRouter breaks it down by model only once the day ends.
+        const parts = r.models.length && r.rest > Math.max(0.005, r.value * 0.01) ? [...r.models, { name: "Not broken down yet", value: r.rest, color: "var(--axis)" }] : r.models;
+        const note = r.models.length ? null : r.error ? "Couldn't load models" : keyModels ? "Models appear once the day ends" : "Loading models…";
+        return {
+          name: r.name, value: r.value, onclick: () => openDrawer(r.app), segments: parts, note,
+          tip: [...parts.slice(0, 12).map((m) => ({ color: m.color, label: m.name, value: usd(m.value) })), { label: `total in ${state.days} days`, value: usd(r.value) }],
+        };
+      }),
+    })),
+    table: () => dataTable(["Key", "Model", "Spend"], rows.flatMap((r) => (r.models.length ? r.models.map((m) => [r.name, m.name, usd(m.value)]) : [[r.name, "–", usd(r.value)]]))),
+  });
+  section.dataset.keyCard = acc.name;
+  return section;
+}
+
+let keyModelsBusy = false;
+/** One call covers every key. It only changes when a UTC day completes, so it isn't refetched per snapshot. */
+async function loadKeyModels() {
+  const day = data?.daily?.dates.at(-1);
+  if (!day || keyModelsBusy || (keyModels?.dates.at(-1) === day && !keyModels.keys.some((k) => k.error))) return;
+  keyModelsBusy = true;
+  try {
+    keyModels = await apiGet("/key-models?days=30");
+    keyModelsFailed = false;
+  } catch (err) {
+    console.error(err);
+    keyModelsFailed = !keyModels;
+  } finally {
+    keyModelsBusy = false;
+  }
+  for (const box of main.querySelectorAll("[data-key-card]")) {
+    const acc = data.accounts.find((a) => a.name === box.dataset.keyCard);
+    if (acc) box.replaceWith(keyCard(acc));
+  }
+  paintKeys();
+}
+
 // ---- account panel ----
 
 function accountPanel(acc) {
@@ -340,16 +407,22 @@ function accountPanel(acc) {
   const usedPct = acc.total_credits > 0 ? Math.min(100, (acc.total_usage / acc.total_credits) * 100) : 0;
 
   const panel = h("section", { class: "account", style: `--accent:${color}`, "aria-label": acc.name });
-  panel.append(h("header", { class: "account-head" },
+  const head = h("header", { class: "account-head" },
     h("div", { class: "account-title" }, h("h2", {}, h("i", {}), acc.name), low && h("span", { class: "badge crit" }, "⚠ Low balance"),
       fc?.days <= RUNS_OUT_SOON_DAYS && h("span", { class: "badge crit" }, "⚠ Runs out soon")),
     h("div", { class: "account-balance" },
       h("b", {}, usd(acc.balance)),
       h("span", {}, headlineText(fc))),
     h("div", { class: "meter", role: "img", "aria-label": `${usedPct.toFixed(0)}% of purchased credits used` }, h("span", { style: `width:${usedPct}%` })),
-    h("p", { class: "meter-note" }, `${usd(acc.total_usage)} used of ${usd(acc.total_credits)} bought (${usedPct.toFixed(0)}%)`)));
+    h("p", { class: "meter-note" }, `${usd(acc.total_usage)} used of ${usd(acc.total_credits)} bought (${usedPct.toFixed(0)}%)`));
+  // A grid item can only stick within its own row, so the header lives in a track laid over the whole
+  // panel and this copy keeps its place in the grid.
+  const spacer = head.cloneNode(true);
+  spacer.classList.add("head-spacer");
+  spacer.setAttribute("aria-hidden", "true");
+  panel.append(h("div", { class: "head-track" }, head), spacer);
 
-  const rows = (act?.rows ?? []).filter((r) => r.date >= (inRange(data.activity.dates)[0] ?? ""));
+  const rows = (act?.rows ?? []).filter((r) => r.date >= (inRange(data.activity?.dates ?? [])[0] ?? ""));
   const noActivity = !act || act.error;
   const requests = sum(rows.map((r) => r.requests));
   const prompt = sum(rows.map((r) => r.prompt_tokens));
@@ -382,46 +455,32 @@ function accountPanel(acc) {
   }));
 
   // Columns + donut: models, sharing one legend
-  const activityEmpty = noActivity ? "Couldn't load model activity from OpenRouter." : "No model activity in this range.";
+  const activityEmpty = activityPending ? "Loading from OpenRouter…" : noActivity ? "Couldn't load model activity from OpenRouter." : "No model activity in this range.";
   const actDates = data.activity ? inRange(data.activity.dates).slice(0, -1) : [];
-  const models = modelSeries(rows, actDates, metric.get);
+  const models = modelSeries(acc.name, rows, actDates, metric.get);
   panel.append(card(id("models-daily"), {
     title: `${metric.name} per day by model`, sub: "Completed days only", empty: activityEmpty,
     chart: models.length && (() => timeChart({ kind: "columns", dates: actDates, series: models, fmt: metric.fmt, money: metric.money, height: 200, label: `${acc.name} ${metric.name} per day by model`, total: true })),
     table: timeTable(actDates, models, metric.fmt),
   }));
-  const parts = models.map((m) => ({ ...m, value: sum(m.values) }));
-  const total = sum(parts.map((p) => p.value));
-  const allModels = groupTotals(rows, "model", metric.get);
+  const total = sum(models.map((p) => p.value));
+  const share = (v) => { const pct = (v / total) * 100; return pct < 1 ? "<1%" : `${pct.toFixed(0)}%`; };
+  // Used, but with nothing to count for this measure (video models report no tokens, for example).
+  const silent = [...new Set(rows.map((r) => r.model))].filter((m) => !models.some((p) => p.id === m)).sort();
   panel.append(card(id("models-share"), {
-    title: `Model share of ${metric.name.toLowerCase()}`, sub: "Select a model to pin it in both charts", empty: activityEmpty,
-    chart: parts.length && (() => h("div", { class: "donut-wrap" },
-      donut({ parts, fmt: metric.fmt, caption: metric.name.toLowerCase(), label: `${acc.name} model share` }),
-      h("div", { class: "legend-list" }, parts.map((p) =>
+    title: `Model share of ${metric.name.toLowerCase()}`, sub: `${plural(models.length, "model")}, biggest first. Select one to pin it in both charts`, empty: activityEmpty,
+    chart: models.length && (() => h("div", {}, h("div", { class: "donut-wrap" },
+      donut({ parts: models, fmt: metric.fmt, caption: metric.name.toLowerCase(), label: `${acc.name} model share` }),
+      h("div", { class: "legend-list" }, models.map((p) =>
         h("button", { class: "legend-row", type: "button", "data-k": p.id, "aria-pressed": "false" },
           h("i", { style: `background:${p.color}` }), h("span", { title: p.name }, p.name),
-          h("b", {}, metric.fmt(p.value)), h("small", {}, `${((p.value / total) * 100).toFixed(0)}%`)))))),
-    table: () => dataTable(["Model", metric.name, "Share"], allModels.map((m) => [m.name, metric.fmt(m.value), `${((m.value / total) * 100).toFixed(1)}%`])),
+          h("b", {}, metric.fmt(p.value)), h("small", {}, share(p.value)))))),
+      silent.length > 0 && h("p", { class: "silent" }, `No ${metric.name.toLowerCase()} reported: ${silent.join(", ")}`))),
+    table: () => dataTable(["Model", metric.name, "Share"], models.map((m) => [m.name, metric.fmt(m.value), `${((m.value / total) * 100).toFixed(1)}%`])),
   }));
 
   // Bars: keys, providers, token mix
-  const apps = data.apps.filter((a) => a.account === acc.name);
-  const spendOf = new Map((data.daily?.keys ?? []).filter((k) => k.account === acc.name).map((k) => [k.hash, sum(inRange(k.spend))]));
-  const keyRows = apps.map((a) => ({ app: a, name: a.label, value: spendOf.get(a.hash) ?? 0 })).filter((r) => r.value > 0).sort((x, y) => y.value - x.value);
-  const shown = keyRows.slice(0, TOP_KEYS);
-  panel.append(card(id("keys"), {
-    title: "Spend by key",
-    sub: keyRows.length > TOP_KEYS ? `Top ${TOP_KEYS} of ${keyRows.length} active keys` : "Select a key for its detail",
-    empty: data.daily ? "No key spent anything in this range." : "Couldn't load daily history.",
-    chart: shown.length && (() => rankedBars({
-      color, fmt: usd,
-      rows: shown.map((r) => ({
-        name: r.name, value: r.value, onclick: () => openDrawer(r.app),
-        tip: [{ color, label: `in ${state.days} days`, value: usd(r.value) }, { label: "all time", value: usd(r.app.usage) }],
-      })),
-    })),
-    table: () => dataTable(["Key", `${state.days} days`, "All time"], keyRows.map((r) => [r.name, usd(r.value), usd(r.app.usage)])),
-  }));
+  panel.append(keyCard(acc));
 
   // OpenRouter tags providers with a variant ("deepinfra/fp8/flex"); group by the provider itself.
   const providers = groupTotals(rows.map((r) => ({ ...r, provider: r.provider.split("/")[0] })), "provider", metric.get);
@@ -452,6 +511,17 @@ function accountPanel(acc) {
 
 // ---- key list ----
 
+/** Every model the key used in the last 30 completed days, biggest spend first. */
+function keyModelNames(app) {
+  const found = keyModels?.keys.find((k) => k.hash === app.hash && k.account === app.account);
+  if (keyModelsFailed || found?.error) return "Couldn't load";
+  if (!keyModels) return "Loading…";
+  const spend = new Map();
+  for (const r of found?.rows ?? []) spend.set(r.model, (spend.get(r.model) ?? 0) + r.usage);
+  if (!spend.size) return "–";
+  return [...spend].sort((a, b) => b[1] - a[1]).map(([m]) => h("span", { title: m }, m.slice(m.indexOf("/") + 1)));
+}
+
 function paintKeys() {
   const q = state.query.trim().toLowerCase();
   const latest = data.aggregate?.fetched_at ?? "";
@@ -467,7 +537,7 @@ function paintKeys() {
       h("div", { class: "card-head" }, h("div", {}, h("h3", {}, "All keys"), h("p", {}, q ? `${hits.length} of ${all.length} match` : plural(all.length, "key")))),
       hits.length
         ? h("div", { class: "table-wrap" }, h("table", { class: "key-table" },
-            h("thead", {}, h("tr", {}, ["Key", "All time", "24h", "Limit", "Last used"].map((c) => h("th", { scope: "col" }, c)))),
+            h("thead", {}, h("tr", {}, ["Key", "Models, 30 days", "All time", "24h", "Limit", "Last used"].map((c, i) => h("th", { scope: "col", class: i === 1 ? "models" : null }, c)))),
             h("tbody", {}, list.map((a) => {
               const pct = a.limit ? Math.min(100, (a.usage / a.limit) * 100) : null;
               const level = pct > 90 ? "crit" : pct > 70 ? "warn" : "";
@@ -475,8 +545,9 @@ function paintKeys() {
               const removed = a.fetched_at < accLatest;
               return h("tr", {},
                 h("th", { scope: "row" },
-                  h("button", { class: "link", type: "button", onclick: () => openDrawer(a) }, a.label),
+                  h("button", { class: "link", type: "button", onclick: () => openDrawer(a) }, a.label.split(/(?<=_)/).flatMap((part) => [part, h("wbr")])),
                   a.disabled && h("span", { class: "badge" }, "Disabled"), removed && h("span", { class: "badge" }, "Removed")),
+                h("td", { class: "models" }, keyModelNames(a)),
                 h("td", {}, usd(a.usage)),
                 h("td", {}, a.delta_24h == null ? "n/a" : a.delta_24h > 0 ? usd(a.delta_24h) : "–"),
                 h("td", {}, pct == null ? "None" : h("span", { class: "limit" }, `${level ? "⚠ " : ""}${pct.toFixed(0)}% of ${usd(a.limit)}`, h("span", { class: `mini ${level}` }, h("i", { style: `width:${pct}%` })))),
@@ -577,7 +648,7 @@ function idleReport(accounts) {
           h("div", { class: "card-head" }, h("div", {},
             h("h3", { class: "keyed" }, h("i", { style: `background:${accountColor(acc.name)}` }), acc.name),
             r && h("p", {}, `${r.idle.length} of ${plural(r.total, "key")} unused for ${period.name}`))),
-          !r ? h("p", { class: "empty" }, "Couldn't load key activity from OpenRouter.")
+          !r ? h("p", { class: "empty" }, activityPending ? "Loading from OpenRouter…" : "Couldn't load key activity from OpenRouter.")
             : r.idle.length ? table(r.idle) : h("p", { class: "empty" }, r.unsure.length ? `No key is confirmed unused for ${period.name}.` : `No key has been idle for ${period.name}.`),
           r?.unsure.length > 0 && h("div", { class: "unsure" },
             h("p", {}, `${plural(r.unsure.length, "more key")} can't be confirmed: last used before 2026, where OpenRouter's records start.`), table(r.unsure)));
@@ -660,6 +731,7 @@ drawer.addEventListener("close", () => { openKey = null; hideTip(); });
 function render() {
   if (!data) return;
   hideTip();
+  assignModelColors();
   if (state.account !== "all" && !data.accounts.some((a) => a.name === state.account)) state.account = "all";
   const single = state.account !== "all";
   const accounts = single ? data.accounts.filter((a) => a.name === state.account) : data.accounts;
@@ -682,6 +754,13 @@ el("range-seg").addEventListener("click", (e) => e.target.dataset.v && setRange(
 el("metric").addEventListener("change", (e) => { state.metric = e.target.value; render(); });
 el("filter-input").addEventListener("input", (e) => { state.query = e.target.value; if (data) paintKeys(); });
 
+// Account headers stick right under the filter bar, whose height changes when it wraps.
+new ResizeObserver(() => {
+  const bar = document.querySelector(".filters");
+  const height = getComputedStyle(bar).position === "sticky" ? bar.offsetHeight : 0;
+  document.documentElement.style.setProperty("--filters-h", `${height}px`);
+}).observe(document.querySelector(".filters"));
+
 const isDark = () => (document.documentElement.dataset.theme ?? "dark") === "dark";
 const labelTheme = () => (el("theme-btn").textContent = isDark() ? "Light mode" : "Dark mode");
 el("theme-btn").addEventListener("click", () => {
@@ -700,6 +779,11 @@ function setStatus(kind, text, title = "") {
   el("conn-label").title = title;
 }
 
+function showSync(synced) {
+  const stale = synced && Date.now() - Date.parse(synced) > STALE_AFTER_MS;
+  setStatus(stale ? "warn" : "ok", synced ? `${stale ? "Stale, synced" : "Live, synced"} ${ago(synced)}` : "No data yet", synced ? localTime(synced) : "");
+}
+
 let busy = false;
 async function refresh() {
   if (busy) return;
@@ -709,23 +793,34 @@ async function refresh() {
     const synced = account.aggregate?.fetched_at;
     // Everything else only changes with a new snapshot, or is missing because it failed last time.
     if (!data || synced !== data.aggregate?.fetched_at || !data.daily || !data.activity) {
-      const [apps, daily, activity] = await Promise.allSettled([apiGet("/apps"), apiGet("/daily?days=30"), apiGet("/activity?days=30")]);
+      // OpenRouter can take several seconds, so the first paint doesn't wait for it.
+      const activityReq = apiGet("/activity?days=30").catch((err) => (console.error(err), null));
+      const [apps, daily] = await Promise.allSettled([apiGet("/apps"), apiGet("/daily?days=30")]);
       if (apps.status === "rejected") throw apps.reason;
-      for (const r of [daily, activity]) if (r.status === "rejected") console.error(r.reason);
+      if (daily.status === "rejected") console.error(daily.reason);
       const before = data && JSON.stringify(data);
       const next = {
         accounts: [...account.accounts].sort((a, b) => a.name.localeCompare(b.name)),
         aggregate: account.aggregate, apps: apps.value.apps ?? [],
-        daily: daily.value ?? data?.daily ?? null, activity: activity.value ?? data?.activity ?? null,
+        daily: daily.value ?? data?.daily ?? null, activity: data?.activity ?? null,
       };
-      if (JSON.stringify(next) !== before) {
+      const firstLoad = !data;
+      if (firstLoad) {
         data = next;
-        assignModelColors();
+        activityPending = true;
         render();
+        showSync(synced);
+      }
+      const activity = (await activityReq) ?? next.activity;
+      activityPending = false;
+      if (firstLoad || JSON.stringify({ ...next, activity }) !== before) {
+        data = { ...next, activity };
+        render();
+        if (openKey) paintDrawer();
       }
     }
-    const stale = synced && Date.now() - Date.parse(synced) > STALE_AFTER_MS;
-    setStatus(stale ? "warn" : "ok", synced ? `${stale ? "Stale, synced" : "Live, synced"} ${ago(synced)}` : "No data yet", synced ? localTime(synced) : "");
+    showSync(synced);
+    loadKeyModels();
   } catch (err) {
     console.error(err);
     setStatus("err", "Offline");

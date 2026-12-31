@@ -101,7 +101,7 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .stat small { font-size: 12px; color: var(--ink-2); }
 
 .accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; align-items: start; }
-.account { display: grid; gap: 14px; min-width: 0; }
+.account { position: relative; display: grid; gap: 14px; min-width: 0; }
 /* Side by side, each card lines up with its twin in the other account. */
 .accounts:not(.single) { grid-template-rows: repeat(10, auto); row-gap: 14px; }
 .accounts:not(.single) .account { grid-row: span 10; grid-template-rows: subgrid; }
@@ -109,7 +109,13 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .accounts.single .account { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .accounts.single :is(.account-head, .stats.card, .wide) { grid-column: 1 / -1; }
 
-.account-head { padding: 4px 2px; }
+.account-head { padding: 8px 2px 6px; }
+.head-track { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.account-head:not(.head-spacer) { position: sticky; top: var(--filters-h, 0px); background: var(--page); pointer-events: auto; }
+/* Content fades out under the header; invisible until something scrolls beneath it. */
+.account-head:not(.head-spacer)::after { content: ""; position: absolute; inset: 100% 0 auto; height: 12px; background: linear-gradient(var(--page), transparent); pointer-events: none; }
+.head-spacer { visibility: hidden; }
+html { scroll-padding-top: calc(var(--filters-h, 0px) + 150px); }
 .account-title { display: flex; align-items: center; gap: 12px; }
 .account-title h2 { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
 .account-title h2 i { width: 14px; height: 14px; border-radius: 4px; background: var(--accent); }
@@ -136,10 +142,13 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .legend span { display: flex; align-items: center; gap: 7px; }
 .legend i { width: 14px; height: 3px; border-radius: 2px; }
 
-.donut-wrap { display: flex; align-items: center; gap: 20px; }
+.donut-wrap { display: flex; align-items: flex-start; gap: 20px; }
 .donut { width: 190px; flex: none; overflow: visible; }
 .slice { stroke: var(--card); stroke-width: 2; cursor: pointer; outline: none; transform-origin: 100px 100px; transition: transform 160ms, opacity 160ms; }
 .slice.solo { stroke: none; }
+/* A full gap would swallow slivers. */
+.slice.thin { stroke-width: 0.4; }
+.silent { margin-top: 12px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .slice:hover, .slice:focus-visible { transform: scale(1.04); }
 .donut-big { font-size: 25px; font-weight: 600; fill: var(--ink); pointer-events: none; }
 .donut-small { font-size: 13px; fill: var(--ink-2); pointer-events: none; }
@@ -151,15 +160,23 @@ main { padding-block: 12px 32px; display: grid; gap: 28px; }
 .legend-row small { color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .legend-row:hover, .legend-row[aria-pressed="true"] { background: var(--raised); }
 .col path { transition: opacity 160ms; }
-.hl :is(.col path, .slice, .legend-row):not(.on) { opacity: 0.22; }
+.hl :is(.col path, .slice, .legend-row, .bar-fill i, .bar-parts span):not(.on) { opacity: 0.22; }
+
+/* Lifts a pinned grey model out from the other greys. */
+.hl :is(.col path, .slice).on[fill="var(--other)"] { fill: var(--ink); }
 
 .bars { display: grid; gap: 2px; }
-.bar-row { display: grid; grid-template-columns: minmax(0, 34%) 1fr 64px; gap: 12px; align-items: center; width: 100%; min-height: 30px; padding: 3px 6px; margin: 0; background: none; border: 0; border-radius: 6px; font-size: 13px; text-align: left; }
+.bar-row { display: grid; grid-template-columns: minmax(0, 34%) 1fr 64px; gap: 3px 12px; align-items: center; width: 100%; min-height: 30px; padding: 3px 6px; margin: 0; background: none; border: 0; border-radius: 6px; font-size: 13px; text-align: left; }
 button.bar-row { cursor: pointer; }
 .bar-row:hover { background: var(--raised); }
 .bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-track { height: 14px; }
 .bar-fill { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; transform-origin: left; }
+.bar-fill.split { display: flex; gap: 1px; overflow: hidden; }
+.bar-parts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--ink-2); padding: 1px 0 7px; }
+.bar-parts span { display: inline-flex; align-items: center; gap: 6px; }
+.bar-parts i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.bar-parts b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
 .bar-value { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* tables */
@@ -172,6 +189,14 @@ thead th { color: var(--ink-2); position: sticky; top: 0; background: var(--card
 tbody tr:hover { background: var(--raised); }
 .link { background: none; border: 0; padding: 0; cursor: pointer; font-weight: 500; text-align: left; }
 .link:hover { text-decoration: underline; }
+.key-table .models { text-align: left; white-space: normal; min-width: 170px; color: var(--ink-2); }
+.key-table .models span { display: block; overflow-wrap: anywhere; }
+.accounts.single .key-table .models span { display: inline-block; margin-right: 14px; }
+.key-table :is(th, td) { vertical-align: top; }
+.key-table .badge { display: inline-block; margin-left: 0; }
+.key-table tbody th { white-space: normal; min-width: 130px; }
+.key-table .link { overflow-wrap: anywhere; margin-right: 8px; }
+.accounts:not(.single) .key-table :is(th, td) { padding-inline: 6px; }
 .limit { display: inline-grid; gap: 3px; }
 .mini { height: 4px; border-radius: 2px; background: var(--grid); }
 .mini i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
@@ -242,6 +267,11 @@ footer { color: var(--ink-2); font-size: 13px; padding-block: 0 32px; }
   .accounts, .accounts.single .account { grid-template-columns: minmax(0, 1fr); }
   .accounts:not(.single) { grid-template-rows: none; row-gap: 40px; }
   .accounts:not(.single) .account { grid-row: auto; grid-template-rows: none; }
+}
+/* Too short to give up this much height, such as a phone on its side. */
+@media (max-height: 560px) {
+  .account-head:not(.head-spacer) { position: relative; top: 0; }
+  html { scroll-padding-top: var(--filters-h, 0px); }
 }
 @media (max-width: 640px) {
   .topbar, .filters, main, footer { padding-inline: 14px; }

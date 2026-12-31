@@ -62,7 +62,17 @@ export default {
       }
 
       if (parts.length === 2 && parts[1] === "activity") {
-        return json(await getActivity(env.OPENROUTER_ACCOUNTS, clampDays(url.searchParams.get("days"))));
+        const days = clampDays(url.searchParams.get("days"));
+        return json(
+          await cached(`activity:${days}`, () => getActivity(env.OPENROUTER_ACCOUNTS, days), (r) => r.accounts.every((a) => !a.error && !a.keys_error))
+        );
+      }
+
+      if (parts.length === 2 && parts[1] === "key-models") {
+        const days = clampDays(url.searchParams.get("days"));
+        return json(
+          await cached(`key-models:${days}`, () => getAllKeyModels(env.DB, env.OPENROUTER_ACCOUNTS, days), (r) => r.keys.every((k) => !k.error))
+        );
       }
 
       return json({ error: "not found" }, 404);
@@ -244,6 +254,19 @@ async function getAccounts(db: D1Database) {
   return { accounts, aggregate };
 }
 
+// Per-isolate cache for the endpoints that fan out to OpenRouter, so page views don't each cost ~25 calls.
+// Holds finished values only: a Workers request can't await another request's I/O.
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const cache = new Map<string, { at: number; value: unknown }>();
+
+async function cached<T>(key: string, load: () => Promise<T>, complete: (value: T) => boolean): Promise<T> {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value as T;
+  const value = await load();
+  if (complete(value)) cache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function clampDays(raw: string | null): number {
@@ -413,4 +436,35 @@ async function getActivity(accountsSecret: string, days: number) {
     })
   );
   return { dates, accounts };
+}
+
+/** Spend by UTC day and model for every key that spent anything in the window. */
+async function getAllKeyModels(db: D1Database, accountsSecret: string, days: number) {
+  const { dates, keys } = await getDaily(db, days);
+  const managementKeys = new Map(parseAccounts(accountsSecret).map((a) => [a.name, a.managementKey]));
+  const active = keys.filter((k) => managementKeys.has(k.account) && k.spend.some((v) => (v ?? 0) > 0));
+
+  return {
+    dates,
+    keys: await Promise.all(
+      active.map(async ({ account, hash }) => {
+        try {
+          const rows = new Map<string, { date: string; model: string; usage: number; requests: number }>();
+          for (const item of await fetchActivity(managementKeys.get(account)!, { apiKeyHash: hash })) {
+            const date = item.date.slice(0, 10);
+            if (date < dates[0]) continue;
+            const id = `${date}\n${item.model}`;
+            const row = rows.get(id) ?? { date, model: item.model, usage: 0, requests: 0 };
+            row.usage += item.usage;
+            row.requests += item.requests;
+            rows.set(id, row);
+          }
+          return { account, hash, rows: [...rows.values()], error: false };
+        } catch (err) {
+          console.error(`Model fetch failed for key ${hash.slice(0, 8)} on "${account}":`, err);
+          return { account, hash, rows: [], error: true };
+        }
+      })
+    ),
+  };
 }

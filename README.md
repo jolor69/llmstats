@@ -86,6 +86,8 @@ the `X-API-Key` header server-side, so the shared secret never reaches the brows
   created/last-used dates, live from OpenRouter (completed UTC days only).
 - The run-out forecast divides the balance by the average daily spend of the last 7 completed UTC days, counting
   only keys that still exist and are enabled. The 3, 14 and 30-day averages give its range and reliability rating.
+- `GET /api/key-models?days=1..30`: spend by day and model for each active key. This and `/api/activity` are cached for
+  10 minutes per Worker isolate.
 - "Unused keys" relies on OpenRouter's `last_used_at`, which has no records before the end of 2025.
 - Browsers cache assets for 4 hours: bump `?v=` in `index.html` and `app.js` when changing the JS or CSS.
 - After changing `workers/api`, deploy it before the dashboard: the page reads both endpoints.
