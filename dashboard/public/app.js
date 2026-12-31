@@ -1,4 +1,4 @@
-import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=6";
+import { h, usd, compact, shortDate, timeChart, donut, rankedBars, dataTable, hideTip } from "./charts.js?v=7";
 
 const el = (id) => document.getElementById(id);
 const main = el("main");
@@ -46,8 +46,12 @@ const plural = (n, word) => `${compact(n)} ${word}${n === 1 ? "" : "s"}`;
 
 async function apiGet(path) {
   const res = await fetch(`/api${path}`);
-  if (res.status === 401) showSignIn("Your session ended. Sign in again.");
-  if (res.status === 403) showClosed();
+  // An admin page that stops getting live data has lost its session; never mix in demo data.
+  if (!demo && showing && (res.status === 403 || res.headers.has("X-Demo"))) {
+    showSignIn("Your session ended. Sign in again.");
+    throw new Error("session ended");
+  }
+  if (demo && res.status === 403) showClosed();
   if (!res.ok) throw new Error(`API ${path} -> ${res.status}`);
   return res.json();
 }
@@ -791,7 +795,7 @@ function showSync(synced) {
 let busy = false;
 async function refresh() {
   paintAccess();
-  if (busy || !signedIn) return;
+  if (busy || !showing) return;
   busy = true;
   try {
     const account = await apiGet("/account");
@@ -803,7 +807,7 @@ async function refresh() {
       const [apps, daily] = await Promise.allSettled([apiGet("/apps"), apiGet("/daily?days=30")]);
       if (apps.status === "rejected") throw apps.reason;
       if (daily.status === "rejected") console.error(daily.reason);
-      if (!signedIn) return;
+      if (!showing) return;
       const before = data && JSON.stringify(data);
       const next = {
         accounts: [...account.accounts].sort((a, b) => a.name.localeCompare(b.name)),
@@ -819,7 +823,7 @@ async function refresh() {
       }
       const activity = (await activityReq) ?? next.activity;
       activityPending = false;
-      if (!signedIn) return;
+      if (!showing) return;
       if (firstLoad || JSON.stringify({ ...next, activity }) !== before) {
         data = { ...next, activity };
         render();
@@ -830,16 +834,16 @@ async function refresh() {
     loadKeyModels();
   } catch (err) {
     console.error(err);
-    if (signedIn) setStatus("err", "Offline");
-    if (!data && signedIn) main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the API. Retrying every minute."));
+    if (showing) setStatus("err", "Offline");
+    if (!data && showing) main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the API. Retrying every minute."));
   } finally {
     busy = false;
   }
 }
 
-// ---- sign-in ----
+// ---- sign-in and demo ----
 
-let signedIn = false;
+let showing = false; // the dashboard is on screen, live or demo
 let demo = false;
 
 function loadGoogle() {
@@ -850,9 +854,9 @@ function loadGoogle() {
   });
 }
 
-/** Clears everything that belongs to a signed-in view. */
+/** Clears the dashboard before showing the sign-in or closed page. */
 function leaveDashboard() {
-  signedIn = false;
+  showing = false;
   data = null;
   keyModels = null;
   if (drawer.open) drawer.close();
@@ -860,35 +864,33 @@ function leaveDashboard() {
   hideTip();
   document.querySelector(".filters").hidden = true;
   el("access-btn").hidden = true;
+  el("signout-btn").hidden = true;
   el("demo-note").hidden = true;
 }
 
-/** For visitors who are signed in while the demo is closed. */
 function showClosed() {
   leaveDashboard();
-  el("signout-btn").hidden = false;
+  el("signin-btn").hidden = false;
   setStatus("", "Demo closed");
   main.replaceChildren(h("section", { class: "signin card" },
     h("h1", {}, "This demo is closed"),
     h("p", {}, "The owner opens it for a limited time. If you were invited to see it, ask them to open it again.")));
 }
 
+/** Only the admin signs in; the server refuses every other account. */
 async function showSignIn(message = "") {
-  if (!signedIn && el("google-btn")) return;
   leaveDashboard();
-  el("signout-btn").hidden = true;
+  el("signin-btn").hidden = true;
   setStatus("", "Signed out");
   const note = h("p", { class: "signin-error", role: "alert" }, message);
-  const intro = h("p", {}, "Sign in with your Google account.");
   main.replaceChildren(h("section", { class: "signin card" },
-    h("h1", {}, "Sign in to LLMSTATS"),
-    intro,
-    h("div", { id: "google-btn" }), note));
+    h("h1", {}, "Admin sign-in"),
+    h("p", {}, "Only the owner's Google account can sign in."),
+    h("div", { id: "google-btn" }), note,
+    h("button", { class: "btn", type: "button", onclick: start }, "Back")));
   try {
     const [me] = await Promise.all([getMe(), loadGoogle()]);
-    intro.textContent = me.demoOpen
-      ? "Use any Google account. The owner sees live data; everyone else gets a demo with made-up numbers."
-      : "The demo is closed right now, so only the owner can use the dashboard.";
+    if (!el("google-btn")) return;
     if (!me.clientId) throw new Error("GOOGLE_CLIENT_ID is not set");
     google.accounts.id.initialize({
       client_id: me.clientId,
@@ -896,7 +898,7 @@ async function showSignIn(message = "") {
         note.textContent = "";
         const res = await fetch("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }) }).catch(() => null);
         if (res?.ok) return start();
-        note.textContent = "Sign-in didn't work. Try again.";
+        note.textContent = res?.status === 403 ? "That account can't sign in. Only the owner can." : "Sign-in didn't work. Try again.";
       },
     });
     google.accounts.id.renderButton(el("google-btn"), { theme: "filled_blue", size: "large", text: "signin_with", width: 260 });
@@ -922,20 +924,21 @@ async function start() {
     main.replaceChildren(h("p", { class: "empty" }, "Couldn't reach the server. Reload to try again."));
     return;
   }
-  if (!me.role) return showSignIn();
-  if (me.role !== "admin" && !me.demoOpen) return showClosed();
-  signedIn = true;
-  document.querySelector(".filters").hidden = false;
-  el("signout-btn").hidden = false;
-  el("signout-btn").title = `Signed in as ${me.email}`;
-  demo = me.role !== "admin";
-  el("demo-note").hidden = !demo;
+  demo = !me.admin;
   access = demo ? null : { until: me.demoUntil ? Date.parse(me.demoUntil) : null, error: !!me.demoError };
+  if (demo && !me.demoOpen) return showClosed();
+  showing = true;
+  document.querySelector(".filters").hidden = false;
+  el("signin-btn").hidden = !demo;
+  el("signout-btn").hidden = demo;
+  el("signout-btn").title = demo ? "" : `Signed in as ${me.email}`;
+  el("demo-note").hidden = !demo;
   el("access-btn").hidden = demo;
   main.replaceChildren(h("p", { class: "empty" }, "Loading usage…"));
   refresh();
 }
 
+el("signin-btn").addEventListener("click", () => showSignIn());
 el("signout-btn").addEventListener("click", async () => {
   const res = await fetch("/auth/logout", { method: "POST" }).catch(() => null);
   if (!res?.ok) return;

@@ -1,17 +1,11 @@
-// Google sign-in for the dashboard. The browser gets a Google ID token, /auth/login verifies it and
+// Google sign-in for the admin; nobody else can sign in. The browser gets a Google ID token, /auth/login verifies it and
 // swaps it for a signed, HttpOnly session cookie. Everything here fails closed: missing config or a bad
-// signature means "not signed in", and only ADMIN_EMAIL ever gets the "admin" role.
+// signature means "not signed in", and only ADMIN_EMAIL ever gets a session.
 
 export interface AuthEnv {
   GOOGLE_CLIENT_ID?: string; // OAuth web client ID (public)
-  ADMIN_EMAIL?: string; // the one Google account that sees live data
+  ADMIN_EMAIL?: string; // the one Google account that can sign in
   SESSION_SECRET?: string; // random, 32+ characters
-}
-
-export type Role = "admin" | "demo";
-export interface Session {
-  email: string;
-  role: Role;
 }
 
 const COOKIE = "__Host-session";
@@ -77,8 +71,12 @@ export async function createSessionCookie(email: string, env: AuthEnv, now = Dat
 
 export const clearSessionCookie = `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
-/** The role is worked out on every request, so changing ADMIN_EMAIL takes effect at once. */
-export async function readSession(req: Request, env: AuthEnv, now = Date.now()): Promise<Session | null> {
+export function isAdminEmail(email: string, env: AuthEnv): boolean {
+  return !!env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.trim().toLowerCase();
+}
+
+/** The admin's email when the request carries their session, else null. Checked against ADMIN_EMAIL every time. */
+export async function readAdmin(req: Request, env: AuthEnv, now = Date.now()): Promise<string | null> {
   try {
     const raw = (req.headers.get("Cookie") ?? "").split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
     const key = await sessionKey(env);
@@ -88,7 +86,7 @@ export async function readSession(req: Request, env: AuthEnv, now = Date.now()):
     if (!(await crypto.subtle.verify("HMAC", key, fromBase64Url(mac), encoder.encode(body)))) return null;
     const { email, exp } = decodeJson(body);
     if (typeof email !== "string" || typeof exp !== "number" || exp * 1000 < now) return null;
-    return { email, role: env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.trim().toLowerCase() ? "admin" : "demo" };
+    return isAdminEmail(email, env) ? email : null;
   } catch {
     return null;
   }

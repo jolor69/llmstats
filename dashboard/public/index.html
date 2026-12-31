@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LLMSTATS · Neulab</title>
-<link rel="stylesheet" href="style.css?v=6" />
+<link rel="stylesheet" href="style.css?v=7" />
 <script>
   try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
@@ -17,6 +17,7 @@
     <span class="status" role="status"><i id="conn-dot"></i><span id="conn-label">Connecting</span></span>
     <button class="btn" id="access-btn" type="button" hidden>Demo access</button>
     <button class="btn" id="theme-btn" type="button">Light mode</button>
+    <button class="btn" id="signin-btn" type="button" hidden>Admin sign in</button>
     <button class="btn" id="signout-btn" type="button" hidden>Sign out</button>
   </div>
 </header>
@@ -55,7 +56,7 @@
   </div>
   <div class="access-body">
     <p id="access-state" class="access-state" role="status"></p>
-    <p>While it's open, anyone with a Google account can sign in and see the made-up demo. You always see your live data.</p>
+    <p>While it's open, anyone with the link sees the made-up demo without signing in. You always see your live data.</p>
     <div class="access-row" role="group" aria-labelledby="access-days">
       <span id="access-days"></span>
       <button class="btn" type="button" data-days="1">1 day</button>
@@ -73,6 +74,6 @@
 </dialog>
 
 <footer>Days are UTC, matching OpenRouter. Snapshots every 15 minutes; model, provider and token data covers completed days only, up to 30 days back.</footer>
-<script type="module" src="app.js?v=6"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>

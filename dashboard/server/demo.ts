@@ -1,4 +1,4 @@
-// Made-up data in the same shape as Worker B's API, for signed-in visitors who aren't the admin.
+// Made-up data in the same shape as Worker B's API, for everyone who isn't the admin.
 // Nothing here is derived from real usage: accounts, keys, models, providers and amounts are invented.
 // Numbers are seeded by date, so they stay the same between requests and roll forward each day.
 

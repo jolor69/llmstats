@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSessionCookie, readSession, verifyGoogleIdToken } from "../server/auth.ts";
+import { createSessionCookie, readAdmin, verifyGoogleIdToken } from "../server/auth.ts";
 import { demoResponse } from "../server/demo.ts";
 
 const b64 = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
@@ -41,26 +41,26 @@ const env = { SESSION_SECRET: "s".repeat(40), ADMIN_EMAIL: "owner@example.com" }
 const request = (cookie) => new Request("https://site.example/", { headers: { Cookie: cookie } });
 const cookieFor = async (email, e = env, at = now) => (await createSessionCookie(email, e, at)).split(";")[0];
 
-test("only the admin email gets the admin role", async () => {
-  assert.equal((await readSession(request(await cookieFor("owner@example.com")), env)).role, "admin");
+test("only the admin email gets a session", async () => {
+  assert.equal(await readAdmin(request(await cookieFor("owner@example.com")), env), "owner@example.com");
   for (const email of ["visitor@example.com", "owner@example.com.evil.example", "xowner@example.com", ""]) {
-    assert.equal((await readSession(request(await cookieFor(email)), env)).role, "demo", email);
+    assert.equal(await readAdmin(request(await cookieFor(email)), env), null, email);
   }
 });
 
 test("rejects forged, edited and expired sessions, and fails closed without config", async () => {
-  const good = await cookieFor("visitor@example.com");
+  const good = await cookieFor("owner@example.com");
   const mac = good.split(".")[1];
   const forged = b64({ email: "owner@example.com", exp: now / 1000 + 999 });
-  assert.equal(await readSession(request(`__Host-session=${forged}.${mac}`), env), null);
-  assert.equal(await readSession(request(`__Host-session=${forged}.`), env), null);
-  assert.equal(await readSession(request(`${good}.x`), env), null);
-  assert.equal(await readSession(request(""), env), null);
-  assert.equal(await readSession(request(await cookieFor("owner@example.com", env, now - 8 * 86400_000)), env), null);
-  assert.equal(await readSession(request(await cookieFor("owner@example.com", { ...env, SESSION_SECRET: "t".repeat(40) })), env), null);
+  assert.equal(await readAdmin(request(`__Host-session=${forged}.${mac}`), env), null);
+  assert.equal(await readAdmin(request(`__Host-session=${forged}.`), env), null);
+  assert.equal(await readAdmin(request(`${good}.x`), env), null);
+  assert.equal(await readAdmin(request(""), env), null);
+  assert.equal(await readAdmin(request(await cookieFor("owner@example.com", env, now - 8 * 86400_000)), env), null);
+  assert.equal(await readAdmin(request(await cookieFor("owner@example.com", { ...env, SESSION_SECRET: "t".repeat(40) })), env), null);
   assert.equal(await createSessionCookie("owner@example.com", {}), null);
-  assert.equal(await readSession(request(good), {}), null);
-  assert.equal((await readSession(request(await cookieFor("owner@example.com")), { SESSION_SECRET: env.SESSION_SECRET })).role, "demo");
+  assert.equal(await readAdmin(request(good), {}), null);
+  assert.equal(await readAdmin(request(await cookieFor("owner@example.com")), { SESSION_SECRET: env.SESSION_SECRET }), null);
 });
 
 test("demo numbers agree with each other on any day", () => {
